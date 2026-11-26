@@ -58,13 +58,15 @@ pub struct Tokens {
     pub focus: Color32,
 }
 
-/// FigCraft's brand green for solid surfaces.
-pub const BRAND: Color32 = Color32::from_rgb(0x02, 0xDA, 0x96);
-/// Contrast-safe green for thin selection outlines and white-on-green labels.
+// Lienzo fork: the brand is Lienzo's indigo instead of FigCraft's green (upstream: BRAND #02DA96,
+// ACCENT #00875F, ACCENT_ON #07352A).
+/// The brand colour for solid surfaces.
+pub const BRAND: Color32 = Color32::from_rgb(0x5E, 0x6A, 0xD2);
+/// Contrast-safe indigo for thin selection outlines and white-on-indigo labels.
 /// It reaches 4.5:1 on white and 3:1 on the dark canvas.
-pub const ACCENT: Color32 = Color32::from_rgb(0x00, 0x87, 0x5F);
-/// Ink on the bright green brand surface (white would not have enough contrast).
-pub const ACCENT_ON: Color32 = Color32::from_rgb(0x07, 0x35, 0x2A);
+pub const ACCENT: Color32 = Color32::from_rgb(0x4A, 0x55, 0xC0);
+/// Ink on the brand surface.
+pub const ACCENT_ON: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
 /// Id of the canvas overlays' green for this frame ([`set_canvas_page`]).
 const CANVAS_ACCENT: &str = "figcraft-canvas-accent";
 
@@ -100,8 +102,32 @@ pub const DEV_READY: Color32 = Color32::from_rgb(0x08, 0x7D, 0x4F);
 pub const DEV_CHANGED: Color32 = Color32::from_rgb(0xA7, 0x5B, 0x00);
 pub const DEV_COMPLETED: Color32 = Color32::from_rgb(0x6E, 0x6E, 0x73);
 
+/// Tokens a host app supplies for the light (`false`) and dark (`true`) themes ([`set_host_tokens`]).
+static HOST_TOKENS: OnceLock<fn(bool) -> Tokens> = OnceLock::new();
+
+/// Embedding: the host's palette replaces FigCraft's for both themes ([`Tokens::light`] and
+/// [`Tokens::dark`] return it). Set it once, before the first frame; later calls are ignored.
+pub fn set_host_tokens(tokens: fn(bool) -> Tokens) {
+    let _ = HOST_TOKENS.set(tokens);
+}
+
 impl Tokens {
     pub fn light() -> Self {
+        match HOST_TOKENS.get() {
+            Some(host) => host(false),
+            None => Self::figcraft_light(),
+        }
+    }
+
+    pub fn dark() -> Self {
+        match HOST_TOKENS.get() {
+            Some(host) => host(true),
+            None => Self::figcraft_dark(),
+        }
+    }
+
+    /// FigCraft's own light tokens (a host's palette starts from these).
+    pub fn figcraft_light() -> Self {
         Self {
             dark: false,
             bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -150,7 +176,8 @@ impl Tokens {
         }
     }
 
-    pub fn dark() -> Self {
+    /// FigCraft's own dark tokens (a host's palette starts from these).
+    pub fn figcraft_dark() -> Self {
         Self {
             dark: true,
             bg: Color32::from_rgb(0x2C, 0x2C, 0x2C),
@@ -371,9 +398,23 @@ pub fn install_fonts(ctx: &Context, system: bool, cjk: u8) {
             }
         }
     }
+    // A host app (Lienzo) adds its own faces and families (icon fonts) to every install.
+    if let Some(extend) = HOST_FONTS.get() {
+        extend(&mut fonts);
+    }
     // Through the runtime's font loader: it records what framework text reads of the definitions
     // (the semibold family FigCraft defines above), and a pass that installs them is laid out again.
     craft_ui::fonts::load(ctx, fonts);
+}
+
+/// Faces and families a host app adds to FigCraft's font definitions ([`set_host_fonts`]).
+static HOST_FONTS: OnceLock<fn(&mut FontDefinitions)> = OnceLock::new();
+
+/// Embedding: `extend` runs on FigCraft's font definitions each time they are installed, so the
+/// host's own families survive FigCraft replacing the context's fonts. Set it once, before the
+/// first frame; later calls are ignored.
+pub fn set_host_fonts(extend: fn(&mut FontDefinitions)) {
+    let _ = HOST_FONTS.set(extend);
 }
 
 /// The glyphs macOS shortcuts are written with ([`figcraft_engine::keymap::display`]).

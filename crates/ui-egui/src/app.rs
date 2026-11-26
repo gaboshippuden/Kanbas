@@ -148,6 +148,12 @@ impl FigApp {
         }
     }
 
+    /// Embedded only: the last file was closed or Home was asked for, so the host should leave the
+    /// editor (FigCraft draws nothing more for it).
+    pub fn wants_exit(&self) -> bool {
+        self.ui.embedded && (!self.has_files() || self.ui.home)
+    }
+
     /// Draw the whole UI: the main window (the other windows draw themselves).
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         #[cfg(not(target_arch = "wasm32"))]
@@ -174,7 +180,9 @@ impl FigApp {
         windows::begin(self, &ctx);
         let (files, prefs) = (self.session.docs.len(), self.session.prefs.clone());
         self.frame(ui);
-        windows::quit_key(&ctx);
+        if !self.ui.embedded {
+            windows::quit_key(&ctx);
+        }
         windows::settle(self, &ctx, files);
         if self.session.prefs != prefs {
             // This window too: a preference set during the frame (the interface size, the theme)
@@ -239,7 +247,9 @@ impl FigApp {
         self.sync_dev_mode();
         self.end_pen_outside_design();
         tabs::relink_presents(self);
-        tabs::tab_bar(self, ui);
+        if !self.ui.embedded {
+            tabs::tab_bar(self, ui);
+        }
         // Control/window work and this pass's physical tab click may have replaced the owner.
         // A shared field ID in that replacement must never consume the old commit marker.
         let field_save = shortcuts::revalidate_field_save(self, &ctx, field_save);
@@ -253,6 +263,14 @@ impl FigApp {
             // What went wrong while presenting (a widget's plugin failing) shows over it.
             self.toast_ui(&ctx);
             windows::requests(self, &ctx);
+            shortcuts::clear_field_save_marker(&ctx);
+            self.observe_ime(&ctx, false);
+            return;
+        }
+        if self.wants_exit() {
+            // Embedded: the host leaves the editor instead of showing Home.
+            dialogs::keys(self, &ctx);
+            dialogs::show(self, &ctx);
             shortcuts::clear_field_save_marker(&ctx);
             self.observe_ime(&ctx, false);
             return;

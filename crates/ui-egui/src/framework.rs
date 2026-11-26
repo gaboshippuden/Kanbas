@@ -152,6 +152,15 @@ pub(crate) fn host_canvas(ctx: &egui::Context, id: egui::Id, keeps_tab: bool) {
     craft_ui::runtime::focus::host_canvas(ctx, id, keys);
 }
 
+/// Embedding: call first in each frame where the host app draws its own UI instead of FigCraft's
+/// (`id` names that UI). The host takes the window's keys as plain egui input, as FigCraft's canvas
+/// does: Escape comes back as a key press, and the edit chords, clipboard events, arrows, Enter
+/// and Tab stay in egui's input.
+pub fn host_frame(ctx: &egui::Context, id: egui::Id) {
+    return_window_escape(ctx);
+    host_canvas(ctx, id, true);
+}
+
 /// Puts the window's Escape (an Escape while none of FigCraft's widgets and no framework component has the keyboard,
 /// which the runtime routes to the window as its cancel) back into egui's input as a key press, first in the window's
 /// frame, so FigCraft's dialogs, menus, tools and shortcuts read it from egui as they read every other key. While a
