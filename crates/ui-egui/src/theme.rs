@@ -58,7 +58,7 @@ pub struct Tokens {
     pub focus: Color32,
 }
 
-// Lienzo fork: the brand is Lienzo's indigo instead of FigCraft's green (upstream: BRAND #02DA96,
+// Kanbas fork: the brand is Kanbas's indigo instead of FigCraft's green (upstream: BRAND #02DA96,
 // ACCENT #00875F, ACCENT_ON #07352A).
 /// The brand colour for solid surfaces.
 pub const BRAND: Color32 = Color32::from_rgb(0x5E, 0x6A, 0xD2);
@@ -398,7 +398,7 @@ pub fn install_fonts(ctx: &Context, system: bool, cjk: u8) {
             }
         }
     }
-    // A host app (Lienzo) adds its own faces and families (icon fonts) to every install.
+    // A host app (Kanbas) adds its own faces and families (icon fonts) to every install.
     if let Some(extend) = HOST_FONTS.get() {
         extend(&mut fonts);
     }

@@ -511,7 +511,7 @@ pub struct UiState {
     pub home_view: home::Home,
     /// How the window's title bar is drawn (the desktop app sets it when it opens the window).
     pub title_bar: TitleBar,
-    /// Hosted inside another app (Lienzo): no tab strip, no Home screen and no Ctrl+Q. The host
+    /// Hosted inside another app (Kanbas): no tab strip, no Home screen and no Ctrl+Q. The host
     /// owns the window and decides what a closed last file or Home means (`FigApp::wants_exit`).
     pub embedded: bool,
     /// Every icon on one screen, for reviewing the set (control channel `ui.set {iconGallery}`).
