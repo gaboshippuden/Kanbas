@@ -8,7 +8,6 @@ use crate::theme::{Palette, R_LG, Weight, hex, meta, sans};
 use crate::widgets::{self, IconButton, TextButton, Tone, icon};
 
 const GAP: f32 = 16.0;
-const BETA: &str = "Kanbas is in beta — features may break or change";
 
 enum Act {
     OpenBoard(usize),
@@ -85,14 +84,6 @@ fn heading(ui: &mut egui::Ui, text: &str, size: f32, color: Color32, max_w: f32)
     ui.painter().galley(rect.min, g, color);
 }
 
-/// Bottom note (`mt-16 pt-6 border-t … uppercase tracking-[0.08em] text-fg-faint`).
-fn beta_footer(ui: &mut egui::Ui, pal: &Palette) {
-    ui.add_space(56.0);
-    let y = ui.cursor().top();
-    ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, pal.line));
-    ui.add_space(16.0);
-    ui.label(widgets::txt(BETA, meta(10.5), pal.fg_faint));
-}
 
 impl KanbasApp {
     pub(crate) fn home_page(&mut self, ui: &mut egui::Ui) {
@@ -114,7 +105,6 @@ impl KanbasApp {
                 } else {
                     self.home_search(ui, &q, &mut acts);
                 }
-                beta_footer(ui, &pal);
             });
         });
         self.apply_page_acts(acts);

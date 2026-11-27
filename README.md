@@ -29,6 +29,14 @@ in [`docs/FIGCRAFT-README.md`](docs/FIGCRAFT-README.md).
 - **Clear canvas** empties it so the card can start again as the other kind
 - Board undo never rolls canvas content back (the canvas has its own history)
 
+**Cloud sync (Supabase)**
+
+- Sign in from the avatar menu (Cloud sync…) to keep boards and canvases in sync across your
+  devices: on start, a few seconds after a change, every 3 minutes and on close; works offline
+- Each board and each canvas syncs on its own; when both sides changed, the newer wins and the
+  other is kept (a "(conflict)" board, or a canvas file in `conflicts/`)
+- Project setup: run `apps/kanbas/supabase/schema.sql` once in the project's SQL Editor
+
 **Look**: one system for the board and the editor: cool neutral greys with an indigo accent,
 dark and light (avatar menu), Inter at 400/500/600/700.
 
@@ -38,6 +46,9 @@ dark and light (avatar menu), Inter at 400/500/600/700.
 cargo run --release -p kanbas
 cargo test --release -p kanbas
 ```
+
+Windows installer: see `apps/kanbas/packaging/kanbas.iss` (Inno Setup; build with the C runtime
+linked in, as described there).
 
 The FigCraft apps still build as before (`cargo build --release -p figcraft`). FigCraft updates can
 be merged from the `upstream` remote (github.com/storytold/figcraft, fetch only).

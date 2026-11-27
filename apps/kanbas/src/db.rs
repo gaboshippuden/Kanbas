@@ -101,10 +101,47 @@ const MIGRATIONS: &[&str] = &[
         doc         BLOB NOT NULL
     );
     "#,
+    // v4: cloud sync. Per unit ("board:<id>", "doc:<card id>"): when it last changed here, which
+    // version was last synced, and whether it is a deletion. Existing data counts as changed.
+    r#"
+    CREATE TABLE sync_state (
+        id              TEXT PRIMARY KEY,
+        local_updated   INTEGER NOT NULL,
+        synced_updated  INTEGER NOT NULL DEFAULT 0,
+        deleted         INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO sync_state (id, local_updated)
+        SELECT 'board:' || id, CAST(strftime('%s', 'now') AS INTEGER) * 1000 FROM boards;
+    INSERT INTO sync_state (id, local_updated)
+        SELECT 'doc:' || card_id, CAST(strftime('%s', 'now') AS INTEGER) * 1000 FROM card_docs;
+    "#,
 ];
 
 pub struct Db {
     conn: Connection,
+}
+
+/// A unit's sync bookkeeping (see migration v4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SyncState {
+    /// When it last changed here (ms since the epoch).
+    pub local_updated: i64,
+    /// The version last pushed or pulled (its `updated_at`); 0 when never synced.
+    pub synced_updated: i64,
+    pub deleted: bool,
+}
+
+/// Mark unit `id` as changed here now (or deleted), always later than its previous change.
+fn mark_changed(conn: &Connection, id: &str, deleted: bool) -> Result<()> {
+    let now = crate::sync::now_ms();
+    conn.execute(
+        "INSERT INTO sync_state (id, local_updated, synced_updated, deleted) VALUES (?1, ?2, 0, ?3)
+         ON CONFLICT(id) DO UPDATE SET
+             local_updated = MAX(excluded.local_updated, sync_state.local_updated + 1),
+             deleted = excluded.deleted",
+        params![id, now, deleted],
+    )?;
+    Ok(())
 }
 
 impl Db {
@@ -117,6 +154,8 @@ impl Db {
             .with_context(|| format!("opening database {}", path.display()))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        // The sync thread has its own connection: wait for the other's writes instead of failing.
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
         let mut db = Self { conn };
         db.migrate()?;
         Ok(db)
@@ -241,6 +280,7 @@ impl Db {
         };
         for id in existing.iter().filter(|id| !keep.contains(&id.as_str())) {
             tx.execute("DELETE FROM boards WHERE id = ?1", [id])?;
+            mark_changed(&tx, &format!("board:{id}"), true)?;
         }
 
         for (pos, board) in boards.iter().enumerate() {
@@ -252,6 +292,7 @@ impl Db {
             let rewrite = dirty.is_none_or(|d| d.contains(&board.id));
             if rewrite {
                 write_board_children(&tx, board)?;
+                mark_changed(&tx, &format!("board:{}", board.id), false)?;
             }
         }
         tx.commit()?;
@@ -265,19 +306,105 @@ impl Db {
              ON CONFLICT(card_id) DO UPDATE SET doc = excluded.doc",
             params![card_id, doc],
         )?;
+        mark_changed(&self.conn, &format!("doc:{card_id}"), false)?;
         Ok(())
     }
 
     /// Delete a card's FigCraft document (Clear canvas).
     pub fn delete_card_doc(&self, card_id: &str) -> Result<()> {
         self.conn.execute("DELETE FROM card_docs WHERE card_id = ?1", [card_id])?;
+        mark_changed(&self.conn, &format!("doc:{card_id}"), true)?;
         Ok(())
     }
 
     /// Drop the documents of cards that no longer exist. Run at startup only: during a session an
     /// undo can bring a deleted card (and its document) back.
     pub fn purge_orphan_docs(&self) -> Result<usize> {
-        Ok(self.conn.execute("DELETE FROM card_docs WHERE card_id NOT IN (SELECT id FROM cards)", [])?)
+        let orphans: Vec<String> = {
+            let mut stmt = self.conn.prepare("SELECT card_id FROM card_docs WHERE card_id NOT IN (SELECT id FROM cards)")?;
+            stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+        };
+        for id in &orphans {
+            self.delete_card_doc(id)?;
+        }
+        Ok(orphans.len())
+    }
+
+    // ── Sync (see `crate::sync`) ─────────────────────────────────────────
+
+    pub fn sync_states(&self) -> Result<std::collections::HashMap<String, SyncState>> {
+        let mut stmt = self.conn.prepare("SELECT id, local_updated, synced_updated, deleted FROM sync_state")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, SyncState { local_updated: r.get(1)?, synced_updated: r.get(2)?, deleted: r.get(3)? }))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_sync_state(&self, id: &str, local_updated: i64, synced_updated: i64, deleted: bool) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO sync_state (id, local_updated, synced_updated, deleted) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET local_updated = excluded.local_updated,
+                 synced_updated = excluded.synced_updated, deleted = excluded.deleted",
+            params![id, local_updated, synced_updated, deleted],
+        )?;
+        Ok(())
+    }
+
+    /// Mark unit `id` as changed here (it syncs on the next cycle).
+    pub fn bump(&self, id: &str) -> Result<()> {
+        mark_changed(&self.conn, id, false)
+    }
+
+    /// Forget all sync bookkeeping except what changed here (signing in to another account).
+    pub fn reset_sync(&self) -> Result<()> {
+        self.conn.execute("UPDATE sync_state SET synced_updated = 0", [])?;
+        Ok(())
+    }
+
+    /// One board and its position in the board list.
+    pub fn board_with_position(&self, id: &str) -> Result<Option<(Board, usize)>> {
+        let row = self
+            .conn
+            .query_row("SELECT name, created_at, position FROM boards WHERE id = ?1", [id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+            })
+            .optional()?;
+        let Some((name, created_at, position)) = row else { return Ok(None) };
+        let mut board = Board { id: id.to_owned(), name, created_at, columns: Vec::new(), cards: Vec::new(), tags: Vec::new() };
+        self.load_board_children(&mut board)?;
+        Ok(Some((board, position.max(0) as usize)))
+    }
+
+    /// Write a board from the cloud at `position` (not a local change). Its cards keep the old
+    /// canvas JSON they had here; their FigCraft documents are separate units.
+    pub fn put_board(&mut self, board: &Board, position: usize) -> Result<()> {
+        let mut board = board.clone();
+        if let Some((local, _)) = self.board_with_position(&board.id)? {
+            for card in &mut board.cards {
+                if let Some(old) = local.cards.iter().find(|c| c.id == card.id) {
+                    card.canvas_data = old.canvas_data.clone();
+                }
+            }
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO boards (id, name, position, created_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, position = excluded.position",
+            params![board.id, board.name, position.min(i64::MAX as usize) as i64, board.created_at],
+        )?;
+        write_board_children(&tx, &board)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Remove a board the cloud deleted (not a local change).
+    pub fn remove_board(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM boards WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn card_doc(&self, card_id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self.conn.query_row("SELECT doc FROM card_docs WHERE card_id = ?1", [card_id], |r| r.get(0)).optional()?)
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -405,6 +532,39 @@ mod tests {
         assert_eq!(loaded[0].cards[0].canvas_doc.as_deref().map(Vec::as_slice), Some(&b"doc"[..]));
         db.delete_card_doc(&card).unwrap();
         assert!(db.load_boards().unwrap()[0].cards[0].canvas_doc.is_none());
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn local_saves_mark_units_and_cloud_writes_do_not() {
+        let dir = std::env::temp_dir().join(format!("kanbas-test-{}", crate::model::new_id()));
+        let mut db = Db::open(&dir.join("test.db")).unwrap();
+        let mut a = Board::new("A");
+        let col = a.columns[0].id.clone();
+        a.cards.push(Card::new(&col, "C"));
+        let card = a.cards[0].id.clone();
+        db.sync(std::slice::from_ref(&a), None).unwrap();
+        db.save_card_doc(&card, b"doc").unwrap();
+        let st = db.sync_states().unwrap();
+        let board_key = format!("board:{}", a.id);
+        assert!(st[&board_key].local_updated > st[&board_key].synced_updated, "a saved board is due to sync");
+        assert!(!st[&format!("doc:{card}")].deleted);
+
+        // Synced: then a board written from the cloud is not a local change.
+        let at = st[&board_key].local_updated;
+        db.set_sync_state(&board_key, at, at, false).unwrap();
+        let mut b = Board::new("From the cloud");
+        b.cards.clear();
+        db.put_board(&b, 1).unwrap();
+        let st = db.sync_states().unwrap();
+        assert_eq!(st[&board_key].local_updated, st[&board_key].synced_updated);
+        assert!(!st.contains_key(&format!("board:{}", b.id)), "cloud writes are not marked");
+
+        // Deleting a board here leaves a tombstone, later than before.
+        db.sync(std::slice::from_ref(&b), None).unwrap();
+        let st = db.sync_states().unwrap();
+        assert!(st[&board_key].deleted && st[&board_key].local_updated > at);
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }

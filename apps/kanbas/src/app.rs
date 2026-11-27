@@ -13,14 +13,14 @@ use crate::db::Db;
 use crate::editor::CardDraft;
 use crate::model::Board;
 use crate::fig::{FigHost, Kind};
-use crate::theme::{self, Palette, R_SM, Weight, meta, sans};
+use crate::theme::{self, Palette, R_SM, Weight, sans};
 use crate::widgets::{self, IconButton, Tone, icon};
 
 const UNDO_LIMIT: usize = 100;
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
 
 #[derive(Clone)]
-struct Snapshot {
+pub(crate) struct Snapshot {
     boards: Vec<Board>,
     active: usize,
 }
@@ -42,19 +42,19 @@ pub(crate) enum Confirm {
 }
 
 pub struct KanbasApp {
-    db: Db,
+    pub(crate) db: Db,
     pub(crate) boards: Vec<Board>,
     /// Index into `boards`. `boards` is never empty.
     pub(crate) active: usize,
     pub(crate) pal: Palette,
 
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
+    pub(crate) undo: Vec<Snapshot>,
+    pub(crate) redo: Vec<Snapshot>,
     /// Boards whose contents changed since the last save.
-    dirty: HashSet<String>,
+    pub(crate) dirty: HashSet<String>,
     /// Rewrite every board on next save (after undo/redo).
-    full_sync: bool,
-    last_change: Option<Instant>,
+    pub(crate) full_sync: bool,
+    pub(crate) last_change: Option<Instant>,
 
     // Transient UI state.
     pub(crate) rename_board: Option<(String, String)>,
@@ -68,6 +68,8 @@ pub struct KanbasApp {
     pub(crate) error: Option<String>,
     /// FigCraft, the card canvas editor. A card's canvas, while open, replaces the board view.
     pub(crate) fig: FigHost,
+    /// Cloud sync (signed-in account, cycles).
+    pub(crate) sync: crate::sync_ui::SyncClient,
     pub(crate) page: Page,
     /// Cards expanded inline on the board (`expandedCardIds`).
     pub(crate) expanded: Vec<String>,
@@ -131,6 +133,7 @@ impl KanbasApp {
         }
         let path = data_dir().join("kanbas.db");
         let mut db = Db::open(&path)?;
+        let sync = crate::sync_ui::SyncClient::new(&db, path.clone(), data_dir());
         let mut boards = db.load_boards().context("loading boards")?;
         if boards.is_empty() {
             boards.push(welcome_board());
@@ -170,6 +173,7 @@ impl KanbasApp {
             tag_filter: HashSet::new(),
             error: None,
             fig,
+            sync,
             page: Page::Board,
             expanded: Vec::new(),
             card_windows: Vec::new(),
@@ -324,6 +328,7 @@ impl KanbasApp {
         for card in self.boards.iter_mut().flat_map(|b| b.cards.iter_mut()).filter(|c| c.id == card_id) {
             card.canvas_doc = Some(doc.clone());
         }
+        self.sync.soon();
     }
 
     /// Write the open document if it is due (`now`: whatever changed).
@@ -349,6 +354,7 @@ impl KanbasApp {
         if self.fig.card_id.as_deref() == Some(card_id) {
             self.fig.clear();
         }
+        self.sync.soon();
     }
 
     /// Leave the canvas, writing what changed first.
@@ -523,6 +529,7 @@ impl KanbasApp {
                 self.dirty.clear();
                 self.full_sync = false;
                 self.last_change = None;
+                self.sync.soon();
             }
             Err(e) => {
                 self.error = Some(format!("Couldn't save: {e:#}"));
@@ -533,6 +540,13 @@ impl KanbasApp {
     }
 
     fn autosave(&mut self, ctx: &egui::Context) {
+        // A sync cycle is writing the database: save once it is done and its boards are loaded.
+        if self.sync.is_running() {
+            if self.last_change.is_some() {
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+            return;
+        }
         if let Some(t) = self.last_change {
             let elapsed = t.elapsed();
             if elapsed >= SAVE_DEBOUNCE {
@@ -897,6 +911,7 @@ impl eframe::App for KanbasApp {
 
         self.card_editor(&ctx);
         self.confirm_dialog(&ctx);
+        self.sync_tick(&ctx);
         self.error_toast(&ctx);
         self.autosave(&ctx);
     }
@@ -941,17 +956,9 @@ impl KanbasApp {
         let r = header.response.rect;
         ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, pal.line));
 
-        let central = egui::CentralPanel::default()
+        egui::CentralPanel::default()
             .frame(Frame::new().fill(pal.app).inner_margin(Margin { left: 16, right: 16, top: 14, bottom: 16 }))
             .show(ui, |ui| self.board_view(ui));
-        let cr = central.response.rect;
-
-        // Beta watermark (bottom centre, below the app chrome).
-        let wm = widgets::txt("Kanbas is in beta — features may break or change", meta(10.0), pal.fg_faint);
-        let g = egui::WidgetText::from(wm).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, meta(10.0));
-        ui.ctx()
-            .layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("watermark")))
-            .galley(egui::pos2(cr.center().x - g.size().x / 2.0, cr.bottom() - 8.0 - g.size().y), g, pal.fg_faint);
 
         self.card_window_ui(ui.ctx());
     }
@@ -1028,7 +1035,13 @@ impl KanbasApp {
 impl Drop for KanbasApp {
     fn drop(&mut self) {
         self.close_canvas();
+        // A cycle in flight: take its boards before saving over them.
+        if let Some(result) = self.sync.wait_running(Duration::from_secs(15)) {
+            self.finish_sync(result);
+        }
         self.flush();
+        // One last sync, so what changed here is in the cloud for the other devices.
+        self.sync.final_cycle(Duration::from_secs(15));
     }
 }
 

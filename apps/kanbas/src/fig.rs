@@ -141,6 +141,11 @@ impl FigHost {
         None
     }
 
+    /// Whether the open canvas has edits not written to the card yet.
+    pub fn has_unsaved(&self) -> bool {
+        self.dirty_since.is_some() || self.fig.session.docs.first().is_some_and(DocState::is_dirty)
+    }
+
     /// How long until the pending write is due (to schedule a repaint).
     pub fn save_due_in(&self) -> Option<Duration> {
         self.dirty_since.map(|t| SAVE_DELAY.saturating_sub(t.elapsed()))

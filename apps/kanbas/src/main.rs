@@ -10,6 +10,8 @@ mod model;
 mod pages;
 mod rich;
 mod sidebar;
+mod sync;
+mod sync_ui;
 mod theme;
 mod widgets;
 
