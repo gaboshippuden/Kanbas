@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Kanbas
+GenericName=Kanban Board
+Comment=Kanban boards where every card opens a FigCraft canvas
+Exec=kanbas
+TryExec=kanbas
+Icon=kanbas
+Terminal=false
+StartupNotify=true
+StartupWMClass=Kanbas
+Categories=Office;ProjectManagement;
+Keywords=kanban;board;tasks;cards;canvas;

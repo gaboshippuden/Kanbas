@@ -1,0 +1,64 @@
+# Linux x86_64 build of Kanbas: portable tarball + AppImage, uploaded as a workflow artifact
+# (no release, nothing pushed). To use it, copy to .github/workflows/kanbas-linux.yml and run it
+# from the Actions tab (workflow_dispatch).
+#
+# ubuntu-22.04 rather than ubuntu-latest: the binary then needs glibc >= 2.35 (same floor as
+# FigCraft's Linux packages) instead of 24.04's 2.39, so it runs on more distros.
+# No -dev packages are needed: winit (X11/Wayland/xkbcommon), wgpu (Vulkan/EGL) and fontconfig
+# are dlopen'ed, rfd uses xdg-desktop-portal (no GTK), ureq uses rustls and SQLite is bundled.
+name: Kanbas Linux build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Cargo cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: kanbas-linux-${{ hashFiles('Cargo.lock') }}
+          restore-keys: kanbas-linux-
+
+      - name: Build
+        run: cargo build --release --locked -p kanbas
+
+      - name: Inspect binary
+        run: |
+          file target/release/kanbas
+          ldd target/release/kanbas
+          objdump -T target/release/kanbas | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n1
+
+      - name: appimagetool
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libfuse2
+          curl -fsSL -o /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool
+
+      - name: Package
+        run: APPIMAGETOOL=/tmp/appimagetool sh apps/kanbas/packaging/linux/package.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kanbas-linux-x86_64
+          path: |
+            target/linux-release/*.tar.gz
+            target/linux-release/*.AppImage
+          if-no-files-found: error
