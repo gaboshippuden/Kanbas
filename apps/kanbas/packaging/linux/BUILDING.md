@@ -2,7 +2,13 @@
 
 Work in progress on the `linux-release` branch. Kanbas needs no Linux-specific code changes
 (windowing, GPU, fonts and clipboard load their system libraries at runtime; file dialogs use the
-xdg portal; SQLite is bundled; HTTPS uses rustls), but this has not been compiled on Linux yet.
+xdg portal; SQLite is bundled; HTTPS uses rustls). Verified on Omarchy (Hyprland, Wayland) with
+Rust 1.100: `cargo build --release -p kanbas` builds without warnings and the app runs natively on
+Wayland. Not yet tried on CachyOS.
+
+A binary built on a current Arch system needs that system's glibc (2.44 at the time of writing), so
+it runs on up-to-date Arch-based distros but not on older ones such as Ubuntu 22.04; build those
+on the older distro (see `../linux-build.yml`).
 
 ## Arch-based (CachyOS, Omarchy)
 
