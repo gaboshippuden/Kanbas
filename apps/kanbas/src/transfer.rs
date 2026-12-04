@@ -4,7 +4,7 @@
 //! {
 //!   "format": "kanbas", "version": 1, "exported_at": "2026-12-04T12:00:00Z",
 //!   "boards": [{
-//!     "id": "…", "name": "Launch", "created_at": "…",
+//!     "id": "…", "name": "Launch", "color": "#4EA7FC", "created_at": "…",
 //!     "tags": [{ "id": "…", "label": "Design", "color": "#BB87FC" }],
 //!     "columns": [{
 //!       "id": "…", "title": "To Do", "color": "#E2E2E5",
@@ -12,7 +12,7 @@
 //!         "id": "…", "title": "Landing page", "description": "**Hero** and pricing",
 //!         "tags": ["Design"], "due_date": "2026-12-20",
 //!         "checklist": [{ "id": "…", "text": "Copy", "done": false }],
-//!         "created_at": "…", "has_canvas": true,
+//!         "done": false, "created_at": "…", "has_canvas": true,
 //!         "canvas": { "format": "figcraft", "base64": "…" }
 //!       }]
 //!     }]
@@ -62,6 +62,7 @@ pub fn board_json(board: &Board, canvases: bool) -> Value {
     json!({
         "id": board.id,
         "name": board.name,
+        "color": board.color,
         "created_at": board.created_at,
         "tags": board.tags.iter().map(|t| json!({"id": t.id, "label": t.label, "color": t.color})).collect::<Vec<_>>(),
         "columns": board.columns.iter().map(|c| json!({
@@ -88,6 +89,10 @@ pub fn card_json(board: &Board, card: &Card, canvases: bool) -> Value {
     m.insert("tags".into(), json!(card.tag_ids.iter().filter_map(|t| tag_ref(board, t)).collect::<Vec<_>>()));
     m.insert("due_date".into(), json!(card.due_date.map(|d| d.to_string())));
     m.insert("checklist".into(), json!(card.checklist.iter().map(|i| json!({"id": i.id, "text": i.text, "done": i.done})).collect::<Vec<_>>()));
+    m.insert("done".into(), json!(card.done));
+    if card.cleared {
+        m.insert("cleared".into(), json!(true));
+    }
     m.insert("created_at".into(), json!(card.created_at));
     m.insert("has_canvas".into(), json!(card.canvas_doc.is_some()));
     if canvases && let Some(doc) = &card.canvas_doc {
@@ -236,6 +241,8 @@ fn build_board(v: &Value, old: Option<&Board>, taken: &mut HashSet<String>) -> R
     let mut board = Board {
         id: claim(str_of(v, "id"), taken),
         name: str_of(v, "name").or_else(|| str_of(v, "title")).unwrap_or("Imported board").to_owned(),
+        // No colour in the file: a replaced board keeps its own.
+        color: str_of(v, "color").and_then(normalize_color).or_else(|| old.and_then(|o| o.color.clone())),
         created_at: str_of(v, "created_at").map(str::to_owned).or_else(|| old.map(|o| o.created_at.clone())).unwrap_or_else(now_rfc3339),
         columns: Vec::new(),
         cards: Vec::new(),
@@ -354,6 +361,8 @@ fn build_card(
         tag_ids,
         due_date,
         checklist,
+        done: v.get("done").and_then(Value::as_bool).unwrap_or(false),
+        cleared: v.get("cleared").and_then(Value::as_bool).unwrap_or(false),
         created_at: str_of(v, "created_at").map_or_else(now_rfc3339, str::to_owned),
     })
 }
@@ -364,6 +373,7 @@ mod tests {
 
     fn sample() -> Board {
         let mut board = Board::new("Plan");
+        board.color = Some("#4CB782".into());
         let col = board.columns[1].id.clone();
         board.tags.push(Tag { id: "t".into(), label: "Bug".into(), color: "#EB5757".into() });
         let mut card = Card::new(&col, "Ship");
@@ -371,6 +381,8 @@ mod tests {
         card.due_date = Some("2026-12-24".parse().unwrap());
         card.checklist.push(ChecklistItem { id: "i".into(), text: "test".into(), done: true });
         card.description = "**bold**".into();
+        card.done = true;
+        card.cleared = true;
         card.canvas_doc = Some(Arc::new(b"figcraft bytes".to_vec()));
         board.cards.push(card);
         board.cards.push(Card::new(&board.columns[0].id.clone(), "Plan it"));

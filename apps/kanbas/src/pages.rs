@@ -1,9 +1,9 @@
-//! Home (`Dashboard`) and My tasks pages.
+//! Home (`Dashboard`) page.
 
-use eframe::egui::{self, Color32, CornerRadius, FontId, Id, Key, Margin, Rect, Sense, Stroke, StrokeKind, TextEdit};
+use eframe::egui::{self, Color32, CornerRadius, FontId, Id, Key, Rect, Sense, Stroke, StrokeKind, TextEdit};
 
 use crate::app::{Confirm, KanbasApp, Page};
-use crate::model::{Board, Card, today};
+use crate::model::{Board, Card};
 use crate::theme::{Palette, R_LG, Weight, hex, meta, sans};
 use crate::widgets::{self, IconButton, TextButton, Tone, icon};
 
@@ -53,8 +53,8 @@ fn tile_frame(ui: &egui::Ui, pal: &Palette, rect: Rect, id: Id, hovered: bool) {
     ui.painter().rect(rect, R_LG, fill, Stroke::new(1.0, widgets::mix(pal.line, pal.line_strong, t)), StrokeKind::Inside);
 }
 
-fn mark_for(pal: &Palette, b: &Board) -> Color32 {
-    b.columns.first().map_or(pal.accent, |c| hex(&c.color))
+fn mark_for(b: &Board) -> Color32 {
+    hex(b.mark_color())
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
@@ -328,7 +328,7 @@ impl KanbasApp {
                     let hovered = ui.rect_contains_pointer(rect);
                     tile_frame(ui, &pal, rect, r.id, hovered);
                     let inner = rect.shrink(16.0);
-                    ui.painter().rect_filled(Rect::from_min_size(inner.min, egui::vec2(14.0, 14.0)), CornerRadius::same(4), mark_for(&pal, b));
+                    ui.painter().rect_filled(Rect::from_min_size(inner.min, egui::vec2(14.0, 14.0)), CornerRadius::same(4), mark_for(b));
 
                     let is_renaming = renaming.as_ref().is_some_and(|(id, _)| *id == b.id);
                     if hovered && !is_renaming {
@@ -418,111 +418,6 @@ impl KanbasApp {
     }
 
     /// `MyTasks`: every card (all are yours locally), due-dated first.
-    pub(crate) fn my_tasks_page(&mut self, ui: &mut egui::Ui) {
-        let pal = self.pal;
-        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-        let total: usize = self.boards.iter().map(|b| b.cards.len()).sum();
-        top_bar(ui, &pal, |ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            ui.label(widgets::txt("My tasks", sans(14.0, Weight::Semibold), pal.fg));
-            ui.label(widgets::txt(total.to_string(), sans(13.0, Weight::Regular), pal.fg_muted));
-        });
-
-        let mut tasks: Vec<(usize, Card)> = self
-            .boards
-            .iter()
-            .enumerate()
-            .flat_map(|(i, b)| b.cards.iter().map(move |c| (i, c.clone())))
-            .collect();
-        tasks.sort_by(|a, b| match (a.1.due_date, b.1.due_date) {
-            (Some(x), Some(y)) => x.cmp(&y),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        });
-
-        let mut acts = Vec::new();
-        let today = today();
-        egui::ScrollArea::vertical().id_salt("my-tasks").auto_shrink(false).show(ui, |ui| {
-            main_column(ui, 820.0, |ui| {
-                section_label(ui, &pal, "Soonest due first");
-                ui.add_space(12.0);
-                if tasks.is_empty() {
-                    // `py-20 gap-3`, centred.
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(80.0);
-                        ui.label(widgets::icon_text(icon::LIST_TODO, 26.0, pal.fg_faint));
-                        ui.add_space(12.0);
-                        ui.label(widgets::txt("Nothing here yet.", sans(16.0, Weight::Regular), pal.fg_muted));
-                        ui.add_space(12.0);
-                        ui.label(widgets::txt("Cards from all your boards show up here, soonest due first.", meta(11.0), pal.fg_mono));
-                        ui.add_space(80.0);
-                    });
-                    return;
-                }
-                ui.spacing_mut().item_spacing.y = 6.0;
-                for (bi, card) in &tasks {
-                    let board = &self.boards[*bi];
-                    let col = board.columns.iter().find(|c| c.id == card.column_id);
-                    let r = egui::Frame::new()
-                        .fill(pal.raised)
-                        .corner_radius(crate::theme::R_MD)
-                        .inner_margin(Margin::symmetric(14, 10))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal_top(|ui| {
-                                ui.spacing_mut().item_spacing.x = 12.0;
-                                if card.canvas_doc.is_some() {
-                                    ui.label(widgets::icon_text(icon::PEN_LINE, 14.0, pal.accent));
-                                }
-                                let due_w = if card.due_date.is_some() { 70.0 } else { 0.0 };
-                                ui.vertical(|ui| {
-                                    ui.set_width(ui.available_width() - due_w);
-                                    ui.spacing_mut().item_spacing.y = 6.0;
-                                    ui.add(egui::Label::new(widgets::txt(&card.title, sans(13.5, Weight::Medium), pal.fg)).truncate());
-                                    let tags: Vec<_> = card.tag_ids.iter().filter_map(|t| board.tag(t)).collect();
-                                    if !tags.is_empty() {
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                                            for t in tags {
-                                                widgets::tag_pill(ui, t, Sense::hover());
-                                            }
-                                        });
-                                    }
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        let (m, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
-                                        ui.painter().circle_stroke(m.center(), 4.0, Stroke::new(1.4, col.map_or(pal.fg_muted, |c| hex(&c.color))));
-                                        if let Some(col) = col {
-                                            ui.label(widgets::txt(&col.title, meta(10.0), pal.fg_mono));
-                                            ui.label(widgets::txt("·", meta(10.0), pal.fg_mono));
-                                        }
-                                        ui.add(egui::Label::new(widgets::txt(format!("{} · {}", board.name, self.workspace_name), meta(10.0), pal.fg_mono)).truncate());
-                                    });
-                                });
-                                if let Some(due) = card.due_date {
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        let c = widgets::due_color(&pal, due, today);
-                                        ui.label(widgets::txt(due.strftime("%b %-d").to_string(), meta(10.0), c));
-                                        ui.label(widgets::icon_text(icon::CALENDAR, 11.0, c));
-                                    });
-                                }
-                            });
-                        });
-                    let rect = r.response.rect;
-                    let resp = ui.interact(rect, Id::unique(("task", &card.id)), Sense::click());
-                    let t = widgets::hover_t(ui, resp.id, resp.hovered());
-                    ui.painter().rect_stroke(rect, crate::theme::R_MD, Stroke::new(1.0, widgets::mix(pal.line, pal.line_strong, t)), StrokeKind::Inside);
-                    if resp.clicked() {
-                        acts.push(Act::OpenBoard(*bi));
-                    }
-                }
-            });
-        });
-        self.apply_page_acts(acts);
-    }
-
     /// A card's canvas thumbnail (the one FigCraft stores in the document), cropped to fill
     /// `rect`; a placeholder when there is none.
     fn paint_thumbnail(&mut self, ui: &egui::Ui, rect: Rect, card: &Card) {

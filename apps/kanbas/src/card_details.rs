@@ -24,6 +24,8 @@ pub(crate) enum CardEdit {
     CreateTag(Tag),
     DeleteBoardTag(String),
     Due(Option<Date>),
+    /// Tick the card off, or back on.
+    ToggleDone,
     OpenCanvas,
     Delete,
     /// The window's Delete closes it right away.
@@ -475,6 +477,10 @@ impl Fields<'_> {
             if TextButton::primary(pal, Some(icon::EXTERNAL), open_label).icon_size(isz).icon_gap(gap).show(ui).clicked() {
                 push(edits, CardEdit::OpenCanvas);
             }
+            let (ch, label) = if self.card.done { (icon::UNDO, "Mark not done") } else { (icon::CHECK, "Mark done") };
+            if TextButton::secondary(pal, Some(ch), label).icon_size(isz).icon_gap(gap).show(ui).clicked() {
+                push(edits, CardEdit::ToggleDone);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let del = TextButton::link(pal, Some(icon::TRASH), "Delete", Tone::Danger).icon_size(isz).icon_gap(4.0).show(ui);
                 if del.clicked() {
@@ -548,6 +554,7 @@ impl KanbasApp {
                     CardEdit::RemoveTag(tag) => card.tag_ids.retain(|t| *t != tag),
                     CardEdit::CreateTag(tag) => card.tag_ids.push(tag.id),
                     CardEdit::Due(d) => card.due_date = d,
+                    CardEdit::ToggleDone => card.done = !card.done,
                     CardEdit::DeleteBoardTag(_) | CardEdit::OpenCanvas | CardEdit::Delete | CardEdit::CloseWindow => {}
                 }
             });

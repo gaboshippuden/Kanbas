@@ -124,6 +124,15 @@ const MIGRATIONS: &[&str] = &[
     DROP TABLE IF EXISTS sync_state;
     DELETE FROM settings WHERE key IN ('sync_session', 'sync_user', 'device_id');
     "#,
+    // v6: each board's own colour mark (NULL: picked from its id).
+    r#"
+    ALTER TABLE boards ADD COLUMN color TEXT;
+    "#,
+    // v7: a card ticked off, and taken off the My tasks list.
+    r#"
+    ALTER TABLE cards ADD COLUMN done INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE cards ADD COLUMN cleared INTEGER NOT NULL DEFAULT 0;
+    "#,
 ];
 
 pub struct Db {
@@ -260,12 +269,13 @@ impl Db {
 
 fn load_boards(conn: &Connection, docs: bool) -> Result<Vec<Board>> {
     let mut boards = Vec::new();
-    let mut stmt = conn.prepare("SELECT id, name, created_at FROM boards ORDER BY position")?;
+    let mut stmt = conn.prepare("SELECT id, name, created_at, color FROM boards ORDER BY position")?;
     let rows = stmt.query_map([], |r| {
         Ok(Board {
             id: r.get(0)?,
             name: r.get(1)?,
             created_at: r.get(2)?,
+            color: r.get(3)?,
             columns: Vec::new(),
             cards: Vec::new(),
             tags: Vec::new(),
@@ -295,7 +305,7 @@ fn load_board_children(conn: &Connection, board: &mut Board, docs: bool) -> Resu
         .collect::<rusqlite::Result<_>>()?;
 
     let mut stmt = conn.prepare(
-        "SELECT id, column_id, title, description, due_date, created_at, canvas_data
+        "SELECT id, column_id, title, description, due_date, created_at, canvas_data, done, cleared
          FROM cards WHERE board_id = ?1 ORDER BY position",
     )?;
     let cards: Vec<Card> = stmt
@@ -309,6 +319,8 @@ fn load_board_children(conn: &Connection, board: &mut Board, docs: bool) -> Resu
                 tag_ids: Vec::new(),
                 due_date: due.and_then(|d| d.parse().ok()),
                 checklist: Vec::new(),
+                done: r.get(7)?,
+                cleared: r.get(8)?,
                 created_at: r.get(5)?,
                 canvas_data: r.get(6)?,
                 canvas_doc: None,
@@ -355,9 +367,9 @@ fn save_boards(conn: &Connection, boards: &[Board], dirty: Option<&[String]>) ->
     }
     for (pos, board) in boards.iter().enumerate() {
         conn.execute(
-            "INSERT INTO boards (id, name, position, created_at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(id) DO UPDATE SET name = excluded.name, position = excluded.position",
-            params![board.id, board.name, pos as i64, board.created_at],
+            "INSERT INTO boards (id, name, position, created_at, color) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, position = excluded.position, color = excluded.color",
+            params![board.id, board.name, pos as i64, board.created_at, board.color],
         )?;
         if dirty.is_none_or(|d| d.contains(&board.id)) {
             write_board_children(conn, board)?;
@@ -388,8 +400,8 @@ fn write_board_children(tx: &Connection, board: &Board) -> Result<()> {
     }
 
     let mut card_stmt = tx.prepare(
-        "INSERT INTO cards (id, board_id, column_id, title, description, due_date, created_at, canvas_data, position)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO cards (id, board_id, column_id, title, description, due_date, created_at, canvas_data, position, done, cleared)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
     )?;
     let mut tag_stmt =
         tx.prepare("INSERT INTO card_tags (card_id, tag_id, position) VALUES (?1, ?2, ?3)")?;
@@ -407,6 +419,8 @@ fn write_board_children(tx: &Connection, board: &Board) -> Result<()> {
             card.created_at,
             card.canvas_data,
             pos as i64,
+            card.done,
+            card.cleared,
         ])?;
         for (i, tag_id) in card.tag_ids.iter().enumerate() {
             // Skip dangling references rather than failing the whole save.

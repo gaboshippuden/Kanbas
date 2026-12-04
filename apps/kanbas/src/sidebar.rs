@@ -7,7 +7,7 @@ use eframe::egui::{
 };
 
 use crate::app::{Confirm, KanbasApp, Page};
-use crate::model::Board;
+use crate::model::{BOARD_COLORS, Board};
 use crate::theme::{Palette, R_SM, Weight, hex, meta, sans};
 use crate::widgets::{self, IconButton, Tone, icon};
 
@@ -266,6 +266,8 @@ impl KanbasApp {
         let mut toggle_tags = None;
         let mut filter = None;
         let mut move_board: Option<(usize, usize)> = None;
+        let mut recolor: Option<(String, ColorChange)> = None;
+        let mut end_color_session = false;
         let mut rows: Vec<Rect> = vec![Rect::NOTHING; self.boards.len()];
         let count = self.boards.len();
         let focus_request = &mut self.focus_request;
@@ -310,10 +312,17 @@ impl KanbasApp {
             }
 
             let selected = self.page == Page::Board && i == self.active;
-            let mark = board.columns.first().map_or(pal.accent, |c| hex(&c.color));
+            let mark = hex(board.mark_color());
             let tags_open = self.sidebar_tags_open.contains(&board.id);
             let dragging = drag == Some(i);
-            let (rect, actions, resp) = board_row(ui, &pal, board, i, mark, selected, tags_open, count > 1, dragging);
+            let (rect, actions, resp, mark_resp) = board_row(ui, &pal, board, i, mark, selected, tags_open, count > 1, dragging);
+            let (change, picker_open) = board_color_picker(ui, &pal, board, &mark_resp);
+            if let Some(change) = change {
+                recolor = Some((board.id.clone(), change));
+            }
+            if !picker_open && self.color_session.as_deref() == Some(format!("board:{}", board.id).as_str()) {
+                end_color_session = true;
+            }
             rows[i] = rect;
             for a in actions {
                 match a {
@@ -393,7 +402,132 @@ impl KanbasApp {
         {
             self.confirm = Some(Confirm::Board(id));
         }
+        if end_color_session {
+            self.color_session = None;
+        }
+        if let Some((id, change)) = recolor {
+            self.recolor_board(&id, change);
+        }
     }
+
+    /// Set a board's colour mark. Dragging in the colour wheel is one undo step.
+    fn recolor_board(&mut self, id: &str, change: ColorChange) {
+        let (color, live) = match change {
+            ColorChange::Set(c) => (c, false),
+            ColorChange::Live(c) => (Some(c), true),
+        };
+        let session = format!("board:{id}");
+        if !live || self.color_session.as_deref() != Some(session.as_str()) {
+            self.checkpoint();
+        }
+        self.color_session = live.then_some(session);
+        if let Some(b) = self.boards.iter_mut().find(|b| b.id == id) {
+            b.color = color;
+            self.dirty.insert(b.id.clone());
+            self.last_change = Some(std::time::Instant::now());
+        }
+    }
+}
+
+/// A colour picked for a board: a preset or Automatic (`None`), or a live change from the wheel.
+enum ColorChange {
+    Set(Option<String>),
+    Live(String),
+}
+
+/// The board colour popover, opened from a row's colour mark: the palette, a custom colour
+/// (wheel + hex) and Automatic (the colour picked from the board's id). Also says whether it is open.
+fn board_color_picker(ui: &mut egui::Ui, pal: &Palette, board: &Board, anchor: &egui::Response) -> (Option<ColorChange>, bool) {
+    let popup_id = Id::unique(("board-color", &board.id));
+    let wheel_id = popup_id.with("wheel");
+    let hex_id = popup_id.with("hex");
+    let mut out = None;
+    let mut close = false;
+    let shown = egui::Popup::from_toggle_button_response(anchor)
+        .id(popup_id)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .align(egui::RectAlign::BOTTOM_START)
+        .gap(6.0)
+        .frame(widgets::popover_frame(pal).inner_margin(Margin::same(10)))
+        .show(|ui| {
+            let mut wheel = ui.ctx().data(|d| d.get_temp::<bool>(wheel_id)).unwrap_or(false);
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 8.0);
+            ui.label(widgets::txt("Board color", sans(12.0, Weight::Medium), pal.fg_muted));
+            ui.horizontal(|ui| {
+                for c in BOARD_COLORS {
+                    let selected = board.color.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(c));
+                    if widgets::swatch(ui, pal, hex(c), 18.0, selected, false).clicked() {
+                        if !selected {
+                            out = Some(ColorChange::Set(Some(c.to_owned())));
+                        }
+                        close = true;
+                    }
+                }
+                // Pipette: a custom colour.
+                let (r, pr) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::click());
+                let t = widgets::hover_t(ui, pr.id, pr.hovered());
+                let (fill, fg) = if wheel { (pal.accent_soft, pal.fg) } else { (pal.inset, widgets::mix(pal.fg_muted, pal.fg, t)) };
+                ui.painter().rect_filled(r, R_SM, fill);
+                widgets::paint_icon(ui, r.center(), icon::PIPETTE, 10.0, fg);
+                if pr.on_hover_text("Custom color").clicked() {
+                    wheel = !wheel;
+                    ui.ctx().data_mut(|d| d.insert_temp(hex_id, board.mark_color().trim_start_matches('#').to_uppercase()));
+                }
+            });
+            if wheel {
+                let mut color = hex(board.mark_color());
+                ui.spacing_mut().slider_width = 160.0;
+                if egui::color_picker::color_picker_color32(ui, &mut color, egui::color_picker::Alpha::Opaque) {
+                    let s = format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b());
+                    ui.ctx().data_mut(|d| d.insert_temp(hex_id, s[1..].to_owned()));
+                    out = Some(ColorChange::Live(s));
+                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(widgets::txt("#", sans(12.0, Weight::Regular), pal.fg_mono));
+                    let mut h: String = ui.ctx().data(|d| d.get_temp(hex_id)).unwrap_or_default();
+                    let r = widgets::input_pad(
+                        ui,
+                        pal,
+                        TextEdit::singleline(&mut h).font(sans(12.5, Weight::Regular)).char_limit(6).desired_width(70.0),
+                        pal.inset,
+                        egui::vec2(6.0, 4.0),
+                    );
+                    if r.changed() {
+                        h = h.to_uppercase();
+                        if h.len() == 6 && u32::from_str_radix(&h, 16).is_ok() {
+                            out = Some(ColorChange::Live(format!("#{h}")));
+                        }
+                    }
+                    ui.ctx().data_mut(|d| d.insert_temp(hex_id, h));
+                    if widgets::TextButton::primary(pal, None, "Done").pad(10.0, 4.0).show(ui).clicked() {
+                        close = true;
+                    }
+                });
+            }
+            let auto = board.color.is_none();
+            let label = if auto { "Automatic (current)" } else { "Automatic" };
+            if widgets::TextButton::link(pal, auto.then_some(icon::CHECK), label, Tone::Muted)
+                .icon_gap(4.0)
+                .show(ui)
+                .on_hover_text("A colour picked from the board itself")
+                .clicked()
+            {
+                if !auto {
+                    out = Some(ColorChange::Set(None));
+                }
+                close = true;
+            }
+            ui.ctx().data_mut(|d| d.insert_temp(wheel_id, wheel));
+        });
+    if close {
+        egui::Popup::close_id(ui.ctx(), popup_id);
+    }
+    let open = shown.is_some() && !close;
+    if !open {
+        ui.ctx().data_mut(|d| d.insert_temp(wheel_id, false));
+    }
+    (out, open)
 }
 
 fn avatar(ui: &egui::Ui, pal: &Palette, rect: Rect, name: &str) {
@@ -448,7 +582,7 @@ fn board_row(
     tags_open: bool,
     can_delete: bool,
     dragging: bool,
-) -> (Rect, Vec<RowAction>, egui::Response) {
+) -> (Rect, Vec<RowAction>, egui::Response, egui::Response) {
     let mut out = Vec::new();
     let height = 28.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
@@ -479,7 +613,14 @@ fn board_row(
     }
 
     let m = Rect::from_min_size(egui::pos2(rect.left() + 20.0, rect.center().y - 5.0), egui::vec2(10.0, 10.0));
-    ui.painter().rect_filled(m, CornerRadius::same(3), mark.gamma_multiply(opacity));
+    // The mark opens the board's colour picker (it grows a little on hover).
+    let mark_resp = ui.interact(m.expand(4.0), resp.id.with("mark"), Sense::click());
+    let mt = widgets::hover_t(ui, mark_resp.id, mark_resp.hovered());
+    ui.painter().rect_filled(m.expand(mt), CornerRadius::same(3), mark.gamma_multiply(opacity));
+    if mt > 0.0 {
+        ui.painter().rect_stroke(m.expand(mt + 2.0), CornerRadius::same(4), Stroke::new(1.0, pal.line_strong.gamma_multiply(mt)), egui::StrokeKind::Outside);
+    }
+    let mark_resp = mark_resp.on_hover_text("Board color");
 
     let has_tags = !board.tags.is_empty();
     // Right side, always laid out: [chevron?][pencil][trash?].
@@ -559,5 +700,5 @@ fn board_row(
             full = full.union(r);
         }
     }
-    (full, out, resp)
+    (full, out, resp, mark_resp)
 }

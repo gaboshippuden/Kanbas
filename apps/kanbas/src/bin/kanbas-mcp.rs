@@ -18,7 +18,7 @@ const PROTOCOL: &str = "2025-06-18";
 
 const INSTRUCTIONS: &str = "Kanbas is the user's local Kanban app: boards hold ordered columns, columns hold ordered cards. \
 A card has a title, a description (markup: **bold**, *italic*, __underline__, [label](url)), tags (labels, per board), \
-an optional due date (YYYY-MM-DD) and a checklist; it may also have a design canvas, which these tools don't edit. \
+an optional due date (YYYY-MM-DD), a checklist and a done flag (ticked off in the user's My tasks list); it may also have a design canvas, which these tools don't edit. \
 Start with list_boards, then get_board or search_cards. Name boards, columns and cards by id or by name; positions count from 0. \
 Changes appear in the open app within a second, and the user can undo them there (Ctrl+Z). \
 Before deleting anything or replacing boards with import_json, make sure the user asked for it.";

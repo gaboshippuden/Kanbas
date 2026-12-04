@@ -75,6 +75,8 @@ pub struct KanbasApp {
     pub(crate) db_touched: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Export dialog, while open.
     pub(crate) export: Option<crate::data_ui::ExportDialog>,
+    /// My tasks: how it is grouped and filtered.
+    pub(crate) tasks: crate::tasks::TasksView,
     /// A short confirmation (bottom toast) and when it was shown.
     pub(crate) notice: Option<(String, Instant)>,
     pub(crate) page: Page,
@@ -158,6 +160,7 @@ impl KanbasApp {
         let prefs = db.setting(crate::fig::PREFS_SETTING)?.and_then(|s| crate::fig::prefs_from_json(&s));
         let fig = FigHost::new(&cc.egui_ctx, prefs);
         let pal = theme::apply(&cc.egui_ctx, fig.dark(&cc.egui_ctx));
+        let tasks = crate::tasks::TasksView::load(&db);
 
         Ok(Self {
             db,
@@ -183,6 +186,7 @@ impl KanbasApp {
             db_touched,
             export: None,
             notice: None,
+            tasks,
             page: Page::Board,
             expanded: Vec::new(),
             card_windows: Vec::new(),
@@ -260,6 +264,25 @@ impl KanbasApp {
         let board = &mut self.boards[self.active];
         f(board);
         self.dirty.insert(board.id.clone());
+        self.touch();
+    }
+
+    /// One undoable change to these cards, on whichever boards they are (My tasks).
+    pub(crate) fn edit_cards(&mut self, ids: &[String], f: impl Fn(&mut crate::model::Card)) {
+        if ids.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        for board in &mut self.boards {
+            let mut touched = false;
+            for card in board.cards.iter_mut().filter(|c| ids.contains(&c.id)) {
+                f(card);
+                touched = true;
+            }
+            if touched {
+                self.dirty.insert(board.id.clone());
+            }
+        }
         self.touch();
     }
 
@@ -569,10 +592,8 @@ impl KanbasApp {
         if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::F))) {
             match self.page {
                 Page::Board => self.focus_board_search = true,
-                Page::Home | Page::MyTasks => {
-                    self.page = Page::Home;
-                    self.focus_home_search = true;
-                }
+                Page::MyTasks => self.tasks.focus_search = true,
+                Page::Home => self.focus_home_search = true,
             }
         }
         if ctx.egui_wants_keyboard_input() {

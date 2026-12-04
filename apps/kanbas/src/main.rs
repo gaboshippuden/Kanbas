@@ -9,6 +9,7 @@ mod fig;
 mod pages;
 mod rich;
 mod sidebar;
+mod tasks;
 mod theme;
 mod widgets;
 

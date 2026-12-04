@@ -177,6 +177,7 @@ fn board_summary(b: &Board) -> Value {
     json!({
         "id": b.id,
         "name": b.name,
+        "color": b.mark_color(),
         "cards": b.cards.len(),
         "columns": b.columns.iter().map(|c| json!({"id": c.id, "title": c.title, "cards": b.cards_in(&c.id).count()})).collect::<Vec<_>>(),
         "tags": b.tags.iter().map(|t| t.label.clone()).collect::<Vec<_>>(),
@@ -206,6 +207,7 @@ fn search_cards(boards: &mut [Board], args: &Value) -> Result<Value> {
     let due_before = opt(args, "due_before").map(parse_date).transpose()?;
     let due_after = opt(args, "due_after").map(parse_date).transpose()?;
     let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+    let done = args.get("done").and_then(Value::as_bool);
 
     let mut out = Vec::new();
     let mut total = 0;
@@ -214,7 +216,7 @@ fn search_cards(boards: &mut [Board], args: &Value) -> Result<Value> {
             continue;
         }
         for card in &b.cards {
-            if column.as_ref().is_some_and(|c| *c != card.column_id) {
+            if column.as_ref().is_some_and(|c| *c != card.column_id) || done.is_some_and(|d| d != card.done) {
                 continue;
             }
             if let Some(q) = &query {
@@ -251,6 +253,7 @@ fn search_cards(boards: &mut [Board], args: &Value) -> Result<Value> {
 
 fn create_board(boards: &mut Vec<Board>, args: &Value) -> Result<Value> {
     let mut board = Board::new(req(args, "name")?);
+    board.color = color(args)?;
     let columns = strings(args, "columns")?;
     if !columns.is_empty() {
         board.columns = columns
@@ -270,6 +273,13 @@ fn update_board(boards: &mut Vec<Board>, args: &Value) -> Result<Value> {
     let mut bi = find_board(boards, req(args, "board")?)?;
     if let Some(name) = opt(args, "name") {
         boards[bi].name = name.to_owned();
+    }
+    // "auto" or null: back to the colour picked from the board's id.
+    match args.get("color") {
+        None => {}
+        Some(Value::Null) => boards[bi].color = None,
+        Some(Value::String(c)) if c.trim().eq_ignore_ascii_case("auto") => boards[bi].color = None,
+        Some(_) => boards[bi].color = color(args)?,
     }
     if let Some(p) = position(args)? {
         let b = boards.remove(bi);
@@ -367,6 +377,12 @@ fn apply_card_fields(board: &mut Board, card_id: &str, args: &Value, creating: b
     }
     if let Some(d) = due {
         card.due_date = d;
+    }
+    if let Some(d) = args.get("done").and_then(Value::as_bool) {
+        card.done = d;
+    }
+    if let Some(c) = args.get("cleared").and_then(Value::as_bool) {
+        card.cleared = c;
     }
     if let Some(ids) = set_ids {
         card.tag_ids = ids;
@@ -573,6 +589,7 @@ pub fn tools() -> Vec<Tool> {
                         "tag": {"type": "string", "description": "Tag label or id"},
                         "due_before": {"type": "string", "description": "Due on or before YYYY-MM-DD"},
                         "due_after": {"type": "string", "description": "Due on or after YYYY-MM-DD"},
+                        "done": {"type": "boolean", "description": "Only cards ticked off (true) or still open (false)"},
                         "limit": {"type": "integer", "minimum": 1, "description": "Most cards to return (default 100)"}
                     }),
                     &[],
@@ -589,6 +606,7 @@ pub fn tools() -> Vec<Tool> {
                 schema(
                     json!({
                         "name": {"type": "string"},
+                        "color": {"type": "string", "description": "Colour mark in the sidebar: #RRGGBB or a colour name (default: picked from the id)"},
                         "columns": {"type": "array", "items": {"type": "string"}, "description": "Column titles, in order"},
                         "position": {"type": "integer", "minimum": 0, "description": "Place in the board list (default: last)"}
                     }),
@@ -601,10 +619,15 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "update_board",
-            description: "Rename a board and/or move it in the board list.",
+            description: "Rename a board, change its colour mark and/or move it in the board list.",
             schema: || {
                 schema(
-                    json!({"board": {"type": "string", "description": BOARD}, "name": {"type": "string"}, "position": {"type": "integer", "minimum": 0}}),
+                    json!({
+                        "board": {"type": "string", "description": BOARD},
+                        "name": {"type": "string"},
+                        "color": {"type": ["string", "null"], "description": "#RRGGBB, a colour name (blue, green, red…), or \"auto\"/null for the automatic one"},
+                        "position": {"type": "integer", "minimum": 0}
+                    }),
                     &["board"],
                 )
             },
@@ -712,7 +735,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "update_card",
-            description: "Change a card's title, description (replace or append), due date or tags (replace all, add or remove). Only the fields given change.",
+            description: "Change a card's title, description (replace or append), due date, tags (replace all, add or remove), or tick it off (done). Only the fields given change.",
             schema: || {
                 let mut props = card_fields(json!({
                     "card": {"type": "string", "description": CARD},
@@ -721,7 +744,9 @@ pub fn tools() -> Vec<Tool> {
                     "append_description": {"type": "string", "description": "Text added at the end of the description, on a new line"},
                     "tags": {"type": "array", "items": {"type": "string"}, "description": "Replace all tags"},
                     "add_tags": {"type": "array", "items": {"type": "string"}},
-                    "remove_tags": {"type": "array", "items": {"type": "string"}}
+                    "remove_tags": {"type": "array", "items": {"type": "string"}},
+                    "done": {"type": "boolean", "description": "Ticked off: struck through in the app"},
+                    "cleared": {"type": "boolean", "description": "Taken off the user's My tasks list (stays on its board)"}
                 }));
                 props.as_object_mut().expect("object").remove("position");
                 schema(props, &["card"])
@@ -839,6 +864,9 @@ mod tests {
     fn a_project_manager_session() {
         let mut boards = Vec::new();
         run(&mut boards, "create_board", json!({"name": "Launch", "columns": ["Backlog", "Doing", "Done"]}));
+        let auto = boards[0].mark_color().to_owned();
+        assert_eq!(run(&mut boards, "update_board", json!({"board": "Launch", "color": "green"}))["color"], "#4CB782");
+        assert_eq!(run(&mut boards, "update_board", json!({"board": "Launch", "color": "auto"}))["color"], auto.as_str(), "auto is stable");
         let made = run(
             &mut boards,
             "create_cards",
@@ -862,6 +890,9 @@ mod tests {
         );
         assert_eq!(card["tags"], json!(["Web", "Urgent"]));
         assert_eq!(card["due_date"], Value::Null);
+        assert_eq!(card["done"], false);
+        run(&mut boards, "update_card", json!({"card": "Pricing", "done": true}));
+        assert_eq!(run(&mut boards, "search_cards", json!({"done": true}))["total"], 1);
         assert_eq!(card["checklist"].as_array().map(|a| a.iter().filter(|i| i["done"] == true).count()), Some(1));
 
         let found = run(&mut boards, "search_cards", json!({"tag": "urgent"}));

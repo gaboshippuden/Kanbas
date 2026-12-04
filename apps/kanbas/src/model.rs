@@ -41,6 +41,10 @@ pub struct Card {
     pub tag_ids: Vec<String>,
     pub due_date: Option<Date>,
     pub checklist: Vec<ChecklistItem>,
+    /// Ticked off (My tasks' checkbox, the card's "Mark done"): drawn struck through.
+    pub done: bool,
+    /// Taken off the My tasks list (it stays on its board).
+    pub cleared: bool,
     pub created_at: String,
     /// The old built-in canvas (JSON). Kept as it was in the database; no longer used.
     pub canvas_data: Option<String>,
@@ -59,6 +63,8 @@ impl Card {
             tag_ids: Vec::new(),
             due_date: None,
             checklist: Vec::new(),
+            done: false,
+            cleared: false,
             created_at: now_rfc3339(),
             canvas_data: None,
             canvas_doc: None,
@@ -86,6 +92,9 @@ pub struct Column {
 pub struct Board {
     pub id: String,
     pub name: String,
+    /// The board's colour mark (sidebar, Home) as `#RRGGBB`; `None` picks one from its id
+    /// ([`Board::mark_color`]).
+    pub color: Option<String>,
     pub created_at: String,
     pub columns: Vec<Column>,
     /// All cards on the board. Order within a column is the order in this vec.
@@ -106,11 +115,23 @@ impl Board {
         Self {
             id: new_id(),
             name: name.to_owned(),
+            color: None,
             created_at: now_rfc3339(),
             columns,
             cards: Vec::new(),
             tags: Vec::new(),
         }
+    }
+
+    /// The colour mark to show: the chosen one, or one of [`BOARD_COLORS`] picked from the id, so
+    /// boards without a choice still differ and keep their colour.
+    pub fn mark_color(&self) -> &str {
+        if let Some(c) = self.color.as_deref() {
+            return c;
+        }
+        // FNV-1a: stable across runs and platforms (unlike the std hasher).
+        let h = self.id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+        BOARD_COLORS[(h % BOARD_COLORS.len() as u64) as usize]
     }
 
     pub fn card(&self, id: &str) -> Option<&Card> {
@@ -188,6 +209,9 @@ pub const COLUMN_COLORS: [&str; 10] = [
     "#8D8F97", "#E2E2E5", "#F2C94C", "#F2994A", "#EB5757", "#BB87FC", "#5E6AD2", "#4EA7FC",
     "#4CB782", "#5E6068",
 ];
+
+/// Board marks: the palette's saturated colours (no greys), offered in the sidebar's picker.
+pub const BOARD_COLORS: [&str; 7] = ["#5E6AD2", "#4EA7FC", "#4CB782", "#F2C94C", "#F2994A", "#EB5757", "#BB87FC"];
 
 /// Tag dot colours.
 pub const TAG_COLORS: [&str; 7] = ["#BB87FC", "#4EA7FC", "#EB5757", "#F2994A", "#F2C94C", "#4CB782", "#8D8F97"];

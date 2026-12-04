@@ -736,7 +736,7 @@ pub fn due_color(pal: &Palette, due: Date, today: Date) -> Color32 {
 }
 
 /// Small bordered chip with an icon and text (due date, checklist count).
-fn meta_chip(ui: &mut egui::Ui, pal: &Palette, ch: char, text: &str, color: Color32) {
+pub fn meta_chip(ui: &mut egui::Ui, pal: &Palette, ch: char, text: &str, color: Color32) {
     let font = sans(11.5, Weight::Medium);
     let g = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let size = egui::vec2(6.0 + 11.0 + 4.0 + g.size().x + 6.0, 20.0);
@@ -762,7 +762,16 @@ pub fn card_face(ui: &mut egui::Ui, pal: &Palette, board: &Board, card: &Card, t
 pub fn card_face_contents(ui: &mut egui::Ui, pal: &Palette, board: &Board, card: &Card, today: Date) {
     ui.set_width(ui.available_width());
     ui.spacing_mut().item_spacing.y = 0.0;
-    ui.add(egui::Label::new(txt(card.title.as_str(), sans(13.0, Weight::Medium), pal.fg)).truncate());
+    if card.done {
+        // Ticked off (My tasks, "Mark done"): a check and the title struck through.
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(icon_text(icon::CHECK, 12.0, pal.success)).on_hover_text("Done");
+            ui.add(egui::Label::new(txt(card.title.as_str(), sans(13.0, Weight::Medium), pal.fg_muted).strikethrough()).truncate());
+        });
+    } else {
+        ui.add(egui::Label::new(txt(card.title.as_str(), sans(13.0, Weight::Medium), pal.fg)).truncate());
+    }
 
     let tags: Vec<&Tag> = card.tag_ids.iter().filter_map(|id| board.tag(id)).collect();
     let has_desc = !card.description.trim().is_empty();
