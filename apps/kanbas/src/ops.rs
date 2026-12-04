@@ -696,12 +696,12 @@ pub fn tools() -> Vec<Tool> {
                 schema(
                     json!({
                         "board": {"type": "string", "description": BOARD},
-                        "cards": {"type": "array", "items": card_fields(json!({
-                            "column": {"type": "string"},
+                        "cards": {"type": "array", "items": schema(card_fields(json!({
+                            "column": {"type": "string", "description": "Column id or title"},
                             "title": {"type": "string"},
                             "tags": {"type": "array", "items": {"type": "string"}},
                             "checklist": {"type": "array", "items": {"type": "string"}}
-                        }))}
+                        })), &["column", "title"])}
                     }),
                     &["board", "cards"],
                 )
@@ -897,15 +897,27 @@ mod tests {
 
     #[test]
     fn every_tool_has_an_object_schema() {
+        /// Every schema, nested ones too, has a type, and its required fields are described.
+        /// (A properties map passed where a schema belongs makes a client reject the tool.)
+        fn check(name: &str, path: &str, s: &Value) {
+            assert!(s.get("type").is_some(), "{name}: {path} has no type: {s}");
+            for r in s["required"].as_array().into_iter().flatten() {
+                assert!(s["properties"].get(r.as_str().unwrap_or_default()).is_some(), "{name}: {path}.{r} is required but not described");
+            }
+            for (k, p) in s["properties"].as_object().into_iter().flatten() {
+                check(name, &format!("{path}.{k}"), p);
+            }
+            if let Some(items) = s.get("items") {
+                check(name, &format!("{path}[]"), items);
+            }
+        }
         let tools = tools();
         let names: HashSet<&str> = tools.iter().map(|t| t.name).collect();
         assert_eq!(names.len(), tools.len(), "names are unique");
         for t in &tools {
             let s = (t.schema)();
             assert_eq!(s["type"], "object", "{}", t.name);
-            for r in s["required"].as_array().into_iter().flatten() {
-                assert!(s["properties"].get(r.as_str().unwrap_or_default()).is_some(), "{}: {r} is required but not described", t.name);
-            }
+            check(t.name, "args", &s);
         }
     }
 }
