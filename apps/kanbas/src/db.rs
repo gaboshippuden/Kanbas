@@ -1,13 +1,17 @@
-//! SQLite persistence. Local-first: one database file per user profile.
+//! SQLite persistence. Local only: one database file per user profile.
 //!
 //! Boards are saved as a unit: on save, a board's rows are rewritten inside a
 //! single transaction. Data volumes for a personal Kanban are small, so this
 //! keeps the write path simple and always consistent.
+//!
+//! Two processes can use the file at once: the app, and the MCP server (`kanbas-mcp`), which
+//! changes boards through [`Db::transact`]. The app notices those changes with
+//! [`Db::data_version`] and reloads.
 
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::model::{Board, Card, ChecklistItem, Column, Tag};
 
@@ -115,33 +119,15 @@ const MIGRATIONS: &[&str] = &[
     INSERT INTO sync_state (id, local_updated)
         SELECT 'doc:' || card_id, CAST(strftime('%s', 'now') AS INTEGER) * 1000 FROM card_docs;
     "#,
+    // v5: local only. Drop the cloud sync bookkeeping and the stored sign-in (its tokens).
+    r#"
+    DROP TABLE IF EXISTS sync_state;
+    DELETE FROM settings WHERE key IN ('sync_session', 'sync_user', 'device_id');
+    "#,
 ];
 
 pub struct Db {
     conn: Connection,
-}
-
-/// A unit's sync bookkeeping (see migration v4).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SyncState {
-    /// When it last changed here (ms since the epoch).
-    pub local_updated: i64,
-    /// The version last pushed or pulled (its `updated_at`); 0 when never synced.
-    pub synced_updated: i64,
-    pub deleted: bool,
-}
-
-/// Mark unit `id` as changed here now (or deleted), always later than its previous change.
-fn mark_changed(conn: &Connection, id: &str, deleted: bool) -> Result<()> {
-    let now = crate::sync::now_ms();
-    conn.execute(
-        "INSERT INTO sync_state (id, local_updated, synced_updated, deleted) VALUES (?1, ?2, 0, ?3)
-         ON CONFLICT(id) DO UPDATE SET
-             local_updated = MAX(excluded.local_updated, sync_state.local_updated + 1),
-             deleted = excluded.deleted",
-        params![id, now, deleted],
-    )?;
-    Ok(())
 }
 
 impl Db {
@@ -154,7 +140,7 @@ impl Db {
             .with_context(|| format!("opening database {}", path.display()))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        // The sync thread has its own connection: wait for the other's writes instead of failing.
+        // The app and the MCP server may write at the same time: wait for the other instead of failing.
         conn.busy_timeout(std::time::Duration::from_secs(10))?;
         let mut db = Self { conn };
         db.migrate()?;
@@ -175,128 +161,56 @@ impl Db {
         Ok(())
     }
 
-    pub fn load_boards(&self) -> Result<Vec<Board>> {
-        let mut boards = Vec::new();
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, name, created_at FROM boards ORDER BY position")?;
-        let rows = stmt.query_map([], |r| {
-            Ok(Board {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                created_at: r.get(2)?,
-                columns: Vec::new(),
-                cards: Vec::new(),
-                tags: Vec::new(),
-            })
-        })?;
-        for board in rows {
-            let mut board = board?;
-            self.load_board_children(&mut board)?;
-            boards.push(board);
-        }
-        Ok(boards)
+    /// Changes whenever another connection (another process) commits to the database; this
+    /// connection's own writes leave it as it was.
+    pub fn data_version(&self) -> Result<i64> {
+        Ok(self.conn.pragma_query_value(None, "data_version", |r| r.get(0))?)
     }
 
-    fn load_board_children(&self, board: &mut Board) -> Result<()> {
-        let id = board.id.as_str();
-
-        let mut stmt = self.conn.prepare(
-            "SELECT id, title, color FROM columns WHERE board_id = ?1 ORDER BY position",
-        )?;
-        board.columns = stmt
-            .query_map([id], |r| {
-                Ok(Column { id: r.get(0)?, title: r.get(1)?, color: r.get(2)? })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, label, color FROM tags WHERE board_id = ?1 ORDER BY position")?;
-        board.tags = stmt
-            .query_map([id], |r| Ok(Tag { id: r.get(0)?, label: r.get(1)?, color: r.get(2)? }))?
-            .collect::<rusqlite::Result<_>>()?;
-
-        let mut stmt = self.conn.prepare(
-            "SELECT id, column_id, title, description, due_date, created_at, canvas_data
-             FROM cards WHERE board_id = ?1 ORDER BY position",
-        )?;
-        let cards: Vec<Card> = stmt
-            .query_map([id], |r| {
-                let due: Option<String> = r.get(4)?;
-                Ok(Card {
-                    id: r.get(0)?,
-                    column_id: r.get(1)?,
-                    title: r.get(2)?,
-                    description: r.get(3)?,
-                    tag_ids: Vec::new(),
-                    due_date: due.and_then(|d| d.parse().ok()),
-                    checklist: Vec::new(),
-                    created_at: r.get(5)?,
-                    canvas_data: r.get(6)?,
-                    canvas_doc: None,
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-
-        let mut tag_stmt = self
-            .conn
-            .prepare("SELECT tag_id FROM card_tags WHERE card_id = ?1 ORDER BY position")?;
-        let mut item_stmt = self.conn.prepare(
-            "SELECT id, text, done FROM checklist_items WHERE card_id = ?1 ORDER BY position",
-        )?;
-        let mut doc_stmt = self.conn.prepare("SELECT doc FROM card_docs WHERE card_id = ?1")?;
-        board.cards = cards
-            .into_iter()
-            .map(|mut card| {
-                card.canvas_doc = doc_stmt
-                    .query_row([&card.id], |r| r.get::<_, Vec<u8>>(0))
-                    .optional()?
-                    .map(std::sync::Arc::new);
-                card.tag_ids = tag_stmt
-                    .query_map([&card.id], |r| r.get(0))?
-                    .collect::<rusqlite::Result<_>>()?;
-                card.checklist = item_stmt
-                    .query_map([&card.id], |r| {
-                        Ok(ChecklistItem { id: r.get(0)?, text: r.get(1)?, done: r.get(2)? })
-                    })?
-                    .collect::<rusqlite::Result<_>>()?;
-                Ok(card)
-            })
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(())
+    /// Every board, in order, with each card's FigCraft document.
+    pub fn load_boards(&self) -> Result<Vec<Board>> {
+        load_boards(&self.conn, true)
     }
 
     /// Make the database match `boards` exactly: upsert every board (with its
     /// position) and drop boards that no longer exist. `dirty` limits which
     /// boards get their contents rewritten; `None` rewrites all of them.
-    pub fn sync(&mut self, boards: &[Board], dirty: Option<&[String]>) -> Result<()> {
+    pub fn save_boards(&mut self, boards: &[Board], dirty: Option<&[String]>) -> Result<()> {
         let tx = self.conn.transaction()?;
+        save_boards(&tx, boards, dirty)?;
+        tx.commit()?;
+        Ok(())
+    }
 
-        let keep: Vec<&str> = boards.iter().map(|b| b.id.as_str()).collect();
-        let existing: Vec<String> = {
-            let mut stmt = tx.prepare("SELECT id FROM boards")?;
-            stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
-        };
-        for id in existing.iter().filter(|id| !keep.contains(&id.as_str())) {
-            tx.execute("DELETE FROM boards WHERE id = ?1", [id])?;
-            mark_changed(&tx, &format!("board:{id}"), true)?;
-        }
-
-        for (pos, board) in boards.iter().enumerate() {
-            tx.execute(
-                "INSERT INTO boards (id, name, position, created_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, position = excluded.position",
-                params![board.id, board.name, pos as i64, board.created_at],
-            )?;
-            let rewrite = dirty.is_none_or(|d| d.contains(&board.id));
-            if rewrite {
-                write_board_children(&tx, board)?;
-                mark_changed(&tx, &format!("board:{}", board.id), false)?;
+    /// Change the boards in one atomic step (the MCP server's write path): load them (without
+    /// their canvases), let `f` change the list, then write back only what changed (and any
+    /// canvas `f` put on a card). Holds the
+    /// write lock throughout, so a concurrent save from the app can't interleave.
+    pub fn transact<T>(&mut self, f: impl FnOnce(&mut Vec<Board>) -> Result<T>) -> Result<T> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let before = load_boards(&tx, false)?;
+        let mut boards = before.clone();
+        let out = f(&mut boards)?;
+        if boards != before {
+            let dirty: Vec<String> = boards
+                .iter()
+                .filter(|b| before.iter().find(|o| o.id == b.id) != Some(*b))
+                .map(|b| b.id.clone())
+                .collect();
+            save_boards(&tx, &boards, Some(&dirty))?;
+            // Boards are loaded without canvases: any card holding one now got it from `f` (an import).
+            for card in boards.iter().flat_map(|b| &b.cards) {
+                if let Some(doc) = &card.canvas_doc {
+                    tx.execute(
+                        "INSERT INTO card_docs (card_id, doc) VALUES (?1, ?2)
+                         ON CONFLICT(card_id) DO UPDATE SET doc = excluded.doc",
+                        params![card.id, doc.as_slice()],
+                    )?;
+                }
             }
         }
         tx.commit()?;
-        Ok(())
+        Ok(out)
     }
 
     /// Store a card's FigCraft document (outside the board rows; see migration v3).
@@ -306,101 +220,21 @@ impl Db {
              ON CONFLICT(card_id) DO UPDATE SET doc = excluded.doc",
             params![card_id, doc],
         )?;
-        mark_changed(&self.conn, &format!("doc:{card_id}"), false)?;
         Ok(())
     }
 
     /// Delete a card's FigCraft document (Clear canvas).
     pub fn delete_card_doc(&self, card_id: &str) -> Result<()> {
         self.conn.execute("DELETE FROM card_docs WHERE card_id = ?1", [card_id])?;
-        mark_changed(&self.conn, &format!("doc:{card_id}"), true)?;
         Ok(())
     }
 
     /// Drop the documents of cards that no longer exist. Run at startup only: during a session an
     /// undo can bring a deleted card (and its document) back.
     pub fn purge_orphan_docs(&self) -> Result<usize> {
-        let orphans: Vec<String> = {
-            let mut stmt = self.conn.prepare("SELECT card_id FROM card_docs WHERE card_id NOT IN (SELECT id FROM cards)")?;
-            stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
-        };
-        for id in &orphans {
-            self.delete_card_doc(id)?;
-        }
-        Ok(orphans.len())
-    }
-
-    // ── Sync (see `crate::sync`) ─────────────────────────────────────────
-
-    pub fn sync_states(&self) -> Result<std::collections::HashMap<String, SyncState>> {
-        let mut stmt = self.conn.prepare("SELECT id, local_updated, synced_updated, deleted FROM sync_state")?;
-        let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, SyncState { local_updated: r.get(1)?, synced_updated: r.get(2)?, deleted: r.get(3)? }))
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    pub fn set_sync_state(&self, id: &str, local_updated: i64, synced_updated: i64, deleted: bool) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO sync_state (id, local_updated, synced_updated, deleted) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(id) DO UPDATE SET local_updated = excluded.local_updated,
-                 synced_updated = excluded.synced_updated, deleted = excluded.deleted",
-            params![id, local_updated, synced_updated, deleted],
-        )?;
-        Ok(())
-    }
-
-    /// Mark unit `id` as changed here (it syncs on the next cycle).
-    pub fn bump(&self, id: &str) -> Result<()> {
-        mark_changed(&self.conn, id, false)
-    }
-
-    /// Forget all sync bookkeeping except what changed here (signing in to another account).
-    pub fn reset_sync(&self) -> Result<()> {
-        self.conn.execute("UPDATE sync_state SET synced_updated = 0", [])?;
-        Ok(())
-    }
-
-    /// One board and its position in the board list.
-    pub fn board_with_position(&self, id: &str) -> Result<Option<(Board, usize)>> {
-        let row = self
+        Ok(self
             .conn
-            .query_row("SELECT name, created_at, position FROM boards WHERE id = ?1", [id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
-            })
-            .optional()?;
-        let Some((name, created_at, position)) = row else { return Ok(None) };
-        let mut board = Board { id: id.to_owned(), name, created_at, columns: Vec::new(), cards: Vec::new(), tags: Vec::new() };
-        self.load_board_children(&mut board)?;
-        Ok(Some((board, position.max(0) as usize)))
-    }
-
-    /// Write a board from the cloud at `position` (not a local change). Its cards keep the old
-    /// canvas JSON they had here; their FigCraft documents are separate units.
-    pub fn put_board(&mut self, board: &Board, position: usize) -> Result<()> {
-        let mut board = board.clone();
-        if let Some((local, _)) = self.board_with_position(&board.id)? {
-            for card in &mut board.cards {
-                if let Some(old) = local.cards.iter().find(|c| c.id == card.id) {
-                    card.canvas_data = old.canvas_data.clone();
-                }
-            }
-        }
-        let tx = self.conn.transaction()?;
-        tx.execute(
-            "INSERT INTO boards (id, name, position, created_at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(id) DO UPDATE SET name = excluded.name, position = excluded.position",
-            params![board.id, board.name, position.min(i64::MAX as usize) as i64, board.created_at],
-        )?;
-        write_board_children(&tx, &board)?;
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// Remove a board the cloud deleted (not a local change).
-    pub fn remove_board(&self, id: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM boards WHERE id = ?1", [id])?;
-        Ok(())
+            .execute("DELETE FROM card_docs WHERE card_id NOT IN (SELECT id FROM cards)", [])?)
     }
 
     pub fn card_doc(&self, card_id: &str) -> Result<Option<Vec<u8>>> {
@@ -424,7 +258,115 @@ impl Db {
     }
 }
 
-fn write_board_children(tx: &Transaction, board: &Board) -> Result<()> {
+fn load_boards(conn: &Connection, docs: bool) -> Result<Vec<Board>> {
+    let mut boards = Vec::new();
+    let mut stmt = conn.prepare("SELECT id, name, created_at FROM boards ORDER BY position")?;
+    let rows = stmt.query_map([], |r| {
+        Ok(Board {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            created_at: r.get(2)?,
+            columns: Vec::new(),
+            cards: Vec::new(),
+            tags: Vec::new(),
+        })
+    })?;
+    for board in rows {
+        let mut board = board?;
+        load_board_children(conn, &mut board, docs)?;
+        boards.push(board);
+    }
+    Ok(boards)
+}
+
+fn load_board_children(conn: &Connection, board: &mut Board, docs: bool) -> Result<()> {
+    let id = board.id.as_str();
+
+    let mut stmt =
+        conn.prepare("SELECT id, title, color FROM columns WHERE board_id = ?1 ORDER BY position")?;
+    board.columns = stmt
+        .query_map([id], |r| Ok(Column { id: r.get(0)?, title: r.get(1)?, color: r.get(2)? }))?
+        .collect::<rusqlite::Result<_>>()?;
+
+    let mut stmt =
+        conn.prepare("SELECT id, label, color FROM tags WHERE board_id = ?1 ORDER BY position")?;
+    board.tags = stmt
+        .query_map([id], |r| Ok(Tag { id: r.get(0)?, label: r.get(1)?, color: r.get(2)? }))?
+        .collect::<rusqlite::Result<_>>()?;
+
+    let mut stmt = conn.prepare(
+        "SELECT id, column_id, title, description, due_date, created_at, canvas_data
+         FROM cards WHERE board_id = ?1 ORDER BY position",
+    )?;
+    let cards: Vec<Card> = stmt
+        .query_map([id], |r| {
+            let due: Option<String> = r.get(4)?;
+            Ok(Card {
+                id: r.get(0)?,
+                column_id: r.get(1)?,
+                title: r.get(2)?,
+                description: r.get(3)?,
+                tag_ids: Vec::new(),
+                due_date: due.and_then(|d| d.parse().ok()),
+                checklist: Vec::new(),
+                created_at: r.get(5)?,
+                canvas_data: r.get(6)?,
+                canvas_doc: None,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+
+    let mut tag_stmt =
+        conn.prepare("SELECT tag_id FROM card_tags WHERE card_id = ?1 ORDER BY position")?;
+    let mut item_stmt = conn
+        .prepare("SELECT id, text, done FROM checklist_items WHERE card_id = ?1 ORDER BY position")?;
+    let mut doc_stmt = conn.prepare("SELECT doc FROM card_docs WHERE card_id = ?1")?;
+    board.cards = cards
+        .into_iter()
+        .map(|mut card| {
+            if docs {
+                card.canvas_doc = doc_stmt
+                    .query_row([&card.id], |r| r.get::<_, Vec<u8>>(0))
+                    .optional()?
+                    .map(std::sync::Arc::new);
+            }
+            card.tag_ids = tag_stmt
+                .query_map([&card.id], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            card.checklist = item_stmt
+                .query_map([&card.id], |r| {
+                    Ok(ChecklistItem { id: r.get(0)?, text: r.get(1)?, done: r.get(2)? })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(card)
+        })
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(())
+}
+
+fn save_boards(conn: &Connection, boards: &[Board], dirty: Option<&[String]>) -> Result<()> {
+    let keep: Vec<&str> = boards.iter().map(|b| b.id.as_str()).collect();
+    let existing: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT id FROM boards")?;
+        stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+    };
+    for id in existing.iter().filter(|id| !keep.contains(&id.as_str())) {
+        conn.execute("DELETE FROM boards WHERE id = ?1", [id])?;
+    }
+    for (pos, board) in boards.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO boards (id, name, position, created_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, position = excluded.position",
+            params![board.id, board.name, pos as i64, board.created_at],
+        )?;
+        if dirty.is_none_or(|d| d.contains(&board.id)) {
+            write_board_children(conn, board)?;
+        }
+    }
+    Ok(())
+}
+
+fn write_board_children(tx: &Connection, board: &Board) -> Result<()> {
     let id = board.id.as_str();
     // Cards first: cascades card_tags and checklist items.
     tx.execute("DELETE FROM cards WHERE board_id = ?1", [id])?;
@@ -500,7 +442,7 @@ mod tests {
         board.cards.push(card);
         board.cards.push(Card::new(&col, "Second"));
 
-        db.sync(std::slice::from_ref(&board), None).unwrap();
+        db.save_boards(std::slice::from_ref(&board), None).unwrap();
         let loaded = db.load_boards().unwrap();
         assert_eq!(loaded, vec![board.clone()]);
 
@@ -509,10 +451,10 @@ mod tests {
         board.move_card_before(&second, &col, Some(&first));
         assert_eq!(board.cards[0].id, second);
         board.delete_tag("t1");
-        db.sync(std::slice::from_ref(&board), Some(&[board.id.clone()])).unwrap();
+        db.save_boards(std::slice::from_ref(&board), Some(&[board.id.clone()])).unwrap();
         assert_eq!(db.load_boards().unwrap(), vec![board]);
 
-        db.sync(&[], None).unwrap();
+        db.save_boards(&[], None).unwrap();
         assert!(db.load_boards().unwrap().is_empty());
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
@@ -526,7 +468,7 @@ mod tests {
         let col = board.columns[0].id.clone();
         board.cards.push(Card::new(&col, "C"));
         let card = board.cards[0].id.clone();
-        db.sync(std::slice::from_ref(&board), None).unwrap();
+        db.save_boards(std::slice::from_ref(&board), None).unwrap();
         db.save_card_doc(&card, b"doc").unwrap();
         let loaded = db.load_boards().unwrap();
         assert_eq!(loaded[0].cards[0].canvas_doc.as_deref().map(Vec::as_slice), Some(&b"doc"[..]));
@@ -537,35 +479,33 @@ mod tests {
     }
 
     #[test]
-    fn local_saves_mark_units_and_cloud_writes_do_not() {
+    fn transact_writes_only_what_changed_and_keeps_canvases() {
         let dir = std::env::temp_dir().join(format!("kanbas-test-{}", crate::model::new_id()));
-        let mut db = Db::open(&dir.join("test.db")).unwrap();
-        let mut a = Board::new("A");
-        let col = a.columns[0].id.clone();
-        a.cards.push(Card::new(&col, "C"));
-        let card = a.cards[0].id.clone();
-        db.sync(std::slice::from_ref(&a), None).unwrap();
-        db.save_card_doc(&card, b"doc").unwrap();
-        let st = db.sync_states().unwrap();
-        let board_key = format!("board:{}", a.id);
-        assert!(st[&board_key].local_updated > st[&board_key].synced_updated, "a saved board is due to sync");
-        assert!(!st[&format!("doc:{card}")].deleted);
+        let path = dir.join("test.db");
+        let mut app = Db::open(&path).unwrap();
+        let mut board = Board::new("B");
+        let col = board.columns[0].id.clone();
+        board.cards.push(Card::new(&col, "C"));
+        let card = board.cards[0].id.clone();
+        app.save_boards(std::slice::from_ref(&board), None).unwrap();
+        app.save_card_doc(&card, b"doc").unwrap();
+        let seen = app.data_version().unwrap();
 
-        // Synced: then a board written from the cloud is not a local change.
-        let at = st[&board_key].local_updated;
-        db.set_sync_state(&board_key, at, at, false).unwrap();
-        let mut b = Board::new("From the cloud");
-        b.cards.clear();
-        db.put_board(&b, 1).unwrap();
-        let st = db.sync_states().unwrap();
-        assert_eq!(st[&board_key].local_updated, st[&board_key].synced_updated);
-        assert!(!st.contains_key(&format!("board:{}", b.id)), "cloud writes are not marked");
+        // Another process (the MCP server) renames the card and adds a board.
+        let mut mcp = Db::open(&path).unwrap();
+        mcp.transact(|boards| {
+            boards[0].cards[0].title = "Renamed".into();
+            boards.push(Board::new("New"));
+            Ok(())
+        })
+        .unwrap();
 
-        // Deleting a board here leaves a tombstone, later than before.
-        db.sync(std::slice::from_ref(&b), None).unwrap();
-        let st = db.sync_states().unwrap();
-        assert!(st[&board_key].deleted && st[&board_key].local_updated > at);
-        drop(db);
+        assert_ne!(app.data_version().unwrap(), seen, "the app sees the outside change");
+        let loaded = app.load_boards().unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].cards[0].title, "Renamed");
+        assert_eq!(loaded[0].cards[0].canvas_doc.as_deref().map(Vec::as_slice), Some(&b"doc"[..]), "canvas kept");
+        drop((app, mcp));
         let _ = std::fs::remove_dir_all(dir);
     }
 

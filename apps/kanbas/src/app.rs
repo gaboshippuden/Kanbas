@@ -68,8 +68,15 @@ pub struct KanbasApp {
     pub(crate) error: Option<String>,
     /// FigCraft, the card canvas editor. A card's canvas, while open, replaces the board view.
     pub(crate) fig: FigHost,
-    /// Cloud sync (signed-in account, cycles).
-    pub(crate) sync: crate::sync_ui::SyncClient,
+    /// The database's `data_version` when the boards were last loaded: when it moves, another
+    /// process (the MCP server) changed them.
+    pub(crate) data_version: i64,
+    /// Set by the watcher thread when the database file changed (maybe by this app).
+    pub(crate) db_touched: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Export dialog, while open.
+    pub(crate) export: Option<crate::data_ui::ExportDialog>,
+    /// A short confirmation (bottom toast) and when it was shown.
+    pub(crate) notice: Option<(String, Instant)>,
     pub(crate) page: Page,
     /// Cards expanded inline on the board (`expandedCardIds`).
     pub(crate) expanded: Vec<String>,
@@ -97,9 +104,7 @@ pub struct KanbasApp {
 }
 
 fn data_dir() -> PathBuf {
-    directories::ProjectDirs::from("", "", "Kanbas")
-        .map(|d| d.data_dir().to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("."))
+    kanbas::data_dir()
 }
 
 /// Where the app kept its data when it was called Lienzo.
@@ -131,14 +136,15 @@ impl KanbasApp {
         if let Err(e) = migrate_from_lienzo(lienzo_data_dir().as_deref(), &data_dir()) {
             eprintln!("couldn't bring over Lienzo's data: {e:#}");
         }
-        let path = data_dir().join("kanbas.db");
+        let path = kanbas::db_path();
         let mut db = Db::open(&path)?;
-        let sync = crate::sync_ui::SyncClient::new(&db, path.clone(), data_dir());
         let mut boards = db.load_boards().context("loading boards")?;
         if boards.is_empty() {
             boards.push(welcome_board());
-            db.sync(&boards, None)?;
+            db.save_boards(&boards, None)?;
         }
+        let data_version = db.data_version()?;
+        let db_touched = crate::data_ui::watch_database(&path, &cc.egui_ctx);
         let workspace_name = db.setting("workspace_name")?.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "Personal".to_owned());
         let active_id = db.setting("active_board")?;
         let active = active_id
@@ -173,7 +179,10 @@ impl KanbasApp {
             tag_filter: HashSet::new(),
             error: None,
             fig,
-            sync,
+            data_version,
+            db_touched,
+            export: None,
+            notice: None,
             page: Page::Board,
             expanded: Vec::new(),
             card_windows: Vec::new(),
@@ -207,7 +216,7 @@ impl KanbasApp {
         &self.boards[self.active]
     }
 
-    fn checkpoint(&mut self) {
+    pub(crate) fn checkpoint(&mut self) {
         self.text_session = None;
         self.undo.push(Snapshot { boards: self.boards.clone(), active: self.active });
         if self.undo.len() > UNDO_LIMIT {
@@ -328,7 +337,6 @@ impl KanbasApp {
         for card in self.boards.iter_mut().flat_map(|b| b.cards.iter_mut()).filter(|c| c.id == card_id) {
             card.canvas_doc = Some(doc.clone());
         }
-        self.sync.soon();
     }
 
     /// Write the open document if it is due (`now`: whatever changed).
@@ -354,7 +362,6 @@ impl KanbasApp {
         if self.fig.card_id.as_deref() == Some(card_id) {
             self.fig.clear();
         }
-        self.sync.soon();
     }
 
     /// Leave the canvas, writing what changed first.
@@ -513,15 +520,17 @@ impl KanbasApp {
 
     // ── Persistence ───────────────────────────────────────────────────────
 
-    fn flush(&mut self) {
+    pub(crate) fn flush(&mut self) {
         if self.last_change.is_none() {
             return;
         }
+        // Bring in what another process (the MCP server) wrote first, so this save keeps it.
+        self.check_external();
         let dirty: Vec<String> = self.dirty.iter().cloned().collect();
         let res = if self.full_sync {
-            self.db.sync(&self.boards, None)
+            self.db.save_boards(&self.boards, None)
         } else {
-            self.db.sync(&self.boards, Some(&dirty))
+            self.db.save_boards(&self.boards, Some(&dirty))
         }
         .and_then(|_| self.db.set_setting("active_board", &self.boards[self.active].id));
         match res {
@@ -529,7 +538,6 @@ impl KanbasApp {
                 self.dirty.clear();
                 self.full_sync = false;
                 self.last_change = None;
-                self.sync.soon();
             }
             Err(e) => {
                 self.error = Some(format!("Couldn't save: {e:#}"));
@@ -540,13 +548,6 @@ impl KanbasApp {
     }
 
     fn autosave(&mut self, ctx: &egui::Context) {
-        // A sync cycle is writing the database: save once it is done and its boards are loaded.
-        if self.sync.is_running() {
-            if self.last_change.is_some() {
-                ctx.request_repaint_after(Duration::from_millis(200));
-            }
-            return;
-        }
         if let Some(t) = self.last_change {
             let elapsed = t.elapsed();
             if elapsed >= SAVE_DEBOUNCE {
@@ -560,7 +561,7 @@ impl KanbasApp {
     // ── Shell ─────────────────────────────────────────────────────────────
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.editor.is_some() || self.fig.is_open() || self.confirm.is_some() {
+        if self.editor.is_some() || self.fig.is_open() || self.confirm.is_some() || self.export.is_some() {
             return;
         }
         // Ctrl+F: search cards on a board, boards & tasks elsewhere. Works
@@ -911,7 +912,9 @@ impl eframe::App for KanbasApp {
 
         self.card_editor(&ctx);
         self.confirm_dialog(&ctx);
-        self.sync_tick(&ctx);
+        self.export_dialog(&ctx);
+        self.watch_tick(&ctx);
+        self.notice_toast(&ctx);
         self.error_toast(&ctx);
         self.autosave(&ctx);
     }
@@ -1035,13 +1038,7 @@ impl KanbasApp {
 impl Drop for KanbasApp {
     fn drop(&mut self) {
         self.close_canvas();
-        // A cycle in flight: take its boards before saving over them.
-        if let Some(result) = self.sync.wait_running(Duration::from_secs(15)) {
-            self.finish_sync(result);
-        }
         self.flush();
-        // One last sync, so what changed here is in the cloud for the other devices.
-        self.sync.final_cycle(Duration::from_secs(15));
     }
 }
 

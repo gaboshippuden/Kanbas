@@ -25,6 +25,9 @@ dir=$stage/$name
 mkdir -p "$dir"
 install -m755 "$binary" "$dir/kanbas"
 strip "$dir/kanbas" 2>/dev/null || true
+# The MCP server for AI assistants, built next to the app.
+install -m755 "$(dirname "$binary")/kanbas-mcp" "$dir/kanbas-mcp"
+strip "$dir/kanbas-mcp" 2>/dev/null || true
 install -m644 "$pkg/kanbas.desktop" "$dir/kanbas.desktop"
 install -m644 "$app/assets/icon/kanbas-256.png" "$dir/kanbas.png"
 install -m755 "$pkg/install.sh" "$dir/install.sh"
@@ -37,6 +40,7 @@ tool=${APPIMAGETOOL:-$(command -v appimagetool || true)}
 if [ -n "$tool" ]; then
     appdir=$stage/Kanbas.AppDir
     install -Dm755 "$dir/kanbas" "$appdir/usr/bin/kanbas"
+    install -Dm755 "$dir/kanbas-mcp" "$appdir/usr/bin/kanbas-mcp"
     install -Dm644 "$dir/kanbas.desktop" "$appdir/usr/share/applications/kanbas.desktop"
     install -Dm644 "$dir/kanbas.png" "$appdir/usr/share/icons/hicolor/256x256/apps/kanbas.png"
     cp "$dir/kanbas.desktop" "$appdir/kanbas.desktop"

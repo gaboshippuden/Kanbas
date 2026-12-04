@@ -6,14 +6,16 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 prefix=${PREFIX:-$HOME/.local}
 bin=$prefix/bin/kanbas
+mcp=$prefix/bin/kanbas-mcp
 desktop=$prefix/share/applications/kanbas.desktop
 icon=$prefix/share/icons/hicolor/256x256/apps/kanbas.png
 
 if [ "${1:-}" = "--uninstall" ]; then
-    rm -f "$bin" "$desktop" "$icon"
+    rm -f "$bin" "$mcp" "$desktop" "$icon"
     echo "Kanbas removed."
 else
     install -Dm755 "$here/kanbas" "$bin"
+    install -Dm755 "$here/kanbas-mcp" "$mcp"
     install -Dm644 "$here/kanbas.png" "$icon"
     mkdir -p "$(dirname "$desktop")"
     sed "s|^Exec=kanbas|Exec=$bin|; s|^TryExec=kanbas|TryExec=$bin|" "$here/kanbas.desktop" > "$desktop"

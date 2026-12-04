@@ -36,8 +36,8 @@ cd target/linux-release && tar xzf Kanbas-*-linux-x86_64.tar.gz && cd Kanbas-*-l
 Omarchy runs Hyprland (Wayland only): Kanbas uses Wayland natively. If the window doesn't open,
 try `WINIT_UNIX_BACKEND=x11 ./kanbas` (needs XWayland) and check `RUST_LOG=warn ./kanbas` output.
 
-Data lives in `~/.local/share/kanbas`. Cloud sync works the same as on Windows (avatar menu ->
-Cloud sync...).
+Data lives in `~/.local/share/kanbas`. Boards export and import as JSON (avatar menu). `install.sh`
+also installs the MCP server: `claude mcp add --scope user kanbas -- ~/.local/bin/kanbas-mcp`.
 
 ## Files here
 

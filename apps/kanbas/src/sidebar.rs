@@ -122,8 +122,8 @@ impl KanbasApp {
 
         let mut open_folder = false;
         let mut toggle_theme = false;
-        let mut open_sync = false;
-        let sync_status = self.sync.status();
+        let mut export = false;
+        let mut import = false;
         let dark = self.fig.dark(ui.ctx());
         egui::Popup::from_toggle_button_response(&resp.on_hover_text(&name))
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -148,15 +148,12 @@ impl KanbasApp {
                 let y = ui.cursor().top() + 2.0;
                 ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, pal.line));
                 ui.add_space(5.0);
-                if menu_row(ui, &pal, icon::REDO, "Cloud sync…").on_hover_text(&sync_status).clicked() {
-                    open_sync = true;
+                if menu_row(ui, &pal, icon::FILE_TEXT, "Export JSON…").on_hover_text("Save boards and cards to a JSON file").clicked() {
+                    export = true;
                 }
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(32.0);
-                    ui.label(widgets::txt(&sync_status, meta(10.0), pal.fg_mono));
-                });
-                ui.add_space(4.0);
+                if menu_row(ui, &pal, icon::FOLDER_OPEN, "Import JSON…").on_hover_text("Add (or update) boards from a Kanbas JSON file").clicked() {
+                    import = true;
+                }
                 let (ch, label) = if dark { (icon::SUN, "Light theme") } else { (icon::MOON, "Dark theme") };
                 if menu_row(ui, &pal, ch, label).clicked() {
                     toggle_theme = true;
@@ -165,8 +162,11 @@ impl KanbasApp {
                     open_folder = true;
                 }
             });
-        if open_sync {
-            self.open_sync_dialog();
+        if export {
+            self.open_export();
+        }
+        if import {
+            self.import_from_file();
         }
         if toggle_theme {
             // FigCraft's theme preference: the board and the canvas switch together.

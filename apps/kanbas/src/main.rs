@@ -2,18 +2,18 @@
 
 mod app;
 mod board_view;
-mod fig;
 mod card_details;
-mod db;
+mod data_ui;
 mod editor;
-mod model;
+mod fig;
 mod pages;
 mod rich;
 mod sidebar;
-mod sync;
-mod sync_ui;
 mod theme;
 mod widgets;
+
+// The data layer lives in the library (shared with `kanbas-mcp`).
+use kanbas::{db, model, transfer};
 
 use eframe::egui;
 

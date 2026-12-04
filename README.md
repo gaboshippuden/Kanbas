@@ -2,7 +2,7 @@
 
 Kanban boards where every card opens its own canvas. The canvas is
 [FigCraft](https://github.com/storytold/figcraft)'s full editor (design files and whiteboards),
-embedded. Native Rust ([egui/eframe](https://github.com/emilk/egui)), local-first on SQLite.
+embedded. Native Rust ([egui/eframe](https://github.com/emilk/egui)), local only, on SQLite.
 
 This repository is FigCraft's workspace (its history up to the fork point, plus embedding hooks in
 `crates/ui-egui`) with the Kanbas app in [`apps/kanbas`](apps/kanbas). FigCraft's own README is
@@ -29,13 +29,44 @@ in [`docs/FIGCRAFT-README.md`](docs/FIGCRAFT-README.md).
 - **Clear canvas** empties it so the card can start again as the other kind
 - Board undo never rolls canvas content back (the canvas has its own history)
 
-**Cloud sync (Supabase)**
+**JSON import and export** (avatar menu)
 
-- Sign in from the avatar menu (Cloud sync…) to keep boards and canvases in sync across your
-  devices: on start, a few seconds after a change, every 3 minutes and on close; works offline
-- Each board and each canvas syncs on its own; when both sides changed, the newer wins and the
-  other is kept (a "(conflict)" board, or a canvas file in `conflicts/`)
-- Project setup: run `apps/kanbas/supabase/schema.sql` once in the project's SQL Editor
+- **Export JSON…**: all boards or only the open one, with or without canvases (base64)
+- **Import JSON…**: a board whose `id` matches an existing one replaces it (its cards keep their
+  canvases if the file has none); any other board is added. One undo step
+- Hand-written files work: ids, colours, dates and `done` are optional, a column or card can be
+  just its title, card tags are labels. The format is documented in
+  [`apps/kanbas/src/transfer.rs`](apps/kanbas/src/transfer.rs). Example:
+
+```json
+{"boards": [{"name": "Sprint 3", "columns": [
+  {"title": "To Do", "cards": [
+    {"title": "Login", "tags": ["Auth"], "due_date": "2027-01-10", "checklist": ["Form", "API"]},
+    "Password reset"
+  ]},
+  "Doing", "Done"
+]}]}
+```
+
+**MCP server (Claude as project manager)**
+
+`kanbas-mcp` is an MCP server (stdio) that edits the same database as the app, so an assistant can
+list, search, create, edit and move boards, columns, cards, tags and checklists, and import or
+export JSON. An open Kanbas window shows each change within a second, and **Ctrl+Z undoes it**.
+Canvases aren't edited through MCP.
+
+```bash
+cargo build --release -p kanbas            # builds kanbas and kanbas-mcp
+claude mcp add --scope user kanbas -- "C:\path\to\kanbas-mcp.exe"   # or ~/.local/bin/kanbas-mcp
+```
+
+Copy `kanbas-mcp.exe` somewhere stable before registering it (the installer puts it in
+`%LOCALAPPDATA%\Programs\Kanbas`): Windows locks a running exe, so registering the one in
+`target\release` makes `cargo build` fail while a Claude session is open. `--db PATH` points it at
+another database. Tools: `list_boards`, `get_board`, `search_cards`, `create_board`,
+`update_board`, `delete_board`, `create_column`, `update_column`, `delete_column`, `create_card`,
+`create_cards`, `update_card`, `move_card`, `delete_card`, `update_checklist`, `create_tag`,
+`delete_tag`, `export_json`, `import_json`.
 
 **Look**: one system for the board and the editor: cool neutral greys with an indigo accent,
 dark and light (avatar menu), Inter at 400/500/600/700.
@@ -55,7 +86,8 @@ be merged from the `upstream` remote (github.com/storytold/figcraft, fetch only)
 
 Data lives in `%APPDATA%\Kanbas\data\kanbas.db` (Windows), `~/Library/Application Support/Kanbas/kanbas.db`
 (macOS), or `~/.local/share/kanbas/kanbas.db` (Linux). On first start, data from the app's old name
-(Lienzo) is copied over; the old folder is kept as a backup.
+(Lienzo) is copied over; the old folder is kept as a backup. Opening a database from the cloud-sync
+versions (0.3.0) removes the sync bookkeeping and the stored sign-in; boards and canvases stay.
 
 ## Embedding hooks (crates/ui-egui)
 

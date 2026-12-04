@@ -191,3 +191,28 @@ pub const COLUMN_COLORS: [&str; 10] = [
 
 /// Tag dot colours.
 pub const TAG_COLORS: [&str; 7] = ["#BB87FC", "#4EA7FC", "#EB5757", "#F2994A", "#F2C94C", "#4CB782", "#8D8F97"];
+
+/// Colour names accepted wherever a colour is given (JSON import, MCP), mapped to the palette.
+pub const COLOR_NAMES: [(&str, &str); 10] = [
+    ("gray", "#8D8F97"),
+    ("white", "#E2E2E5"),
+    ("yellow", "#F2C94C"),
+    ("orange", "#F2994A"),
+    ("red", "#EB5757"),
+    ("purple", "#BB87FC"),
+    ("indigo", "#5E6AD2"),
+    ("blue", "#4EA7FC"),
+    ("green", "#4CB782"),
+    ("dark", "#5E6068"),
+];
+
+/// A colour as `#RRGGBB` (upper case), from `#rrggbb`, `rrggbb` or a palette name.
+pub fn normalize_color(s: &str) -> Option<String> {
+    let s = s.trim();
+    let named = if s.eq_ignore_ascii_case("grey") { "gray" } else { s };
+    if let Some((_, hex)) = COLOR_NAMES.iter().find(|(n, _)| n.eq_ignore_ascii_case(named)) {
+        return Some((*hex).to_owned());
+    }
+    let hex = s.strip_prefix('#').unwrap_or(s);
+    (hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| format!("#{}", hex.to_ascii_uppercase()))
+}

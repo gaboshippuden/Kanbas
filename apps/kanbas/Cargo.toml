@@ -1,11 +1,26 @@
 [package]
 name = "kanbas"
-version = "0.3.0"
+version = "0.4.0"
 edition.workspace = true
 license = "MIT OR Apache-2.0"
 publish = false
 description = "Kanbas: Kanban boards where every card opens a FigCraft canvas"
 default-run = "kanbas"
+
+# The data layer (model, SQLite, JSON import/export, project operations), shared by the app and
+# the MCP server.
+[lib]
+name = "kanbas"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kanbas"
+path = "src/main.rs"
+
+# Stdio MCP server: lets an AI assistant read and edit the boards (see README).
+[[bin]]
+name = "kanbas-mcp"
+path = "src/bin/kanbas-mcp.rs"
 
 [dependencies]
 figcraft-ui-egui = { workspace = true }
@@ -23,8 +38,7 @@ directories = "6.0.0"
 jiff = "0.2"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 uuid = { version = "1.29.2", features = ["v4"] }
-# Cloud sync (Supabase REST).
-ureq = { version = "3", features = ["json"] }
+base64 = { workspace = true }
 
 [build-dependencies]
 winresource = "0.1.34"

@@ -10,9 +10,11 @@
 ; The installer lands in target\installer. It installs for the current user (no administrator
 ; rights): the app in %LOCALAPPDATA%\Programs\Kanbas, Start menu and optional desktop shortcuts,
 ; and an uninstaller. Boards and canvases live in %APPDATA%\Kanbas and are kept on uninstall.
+; kanbas-mcp.exe (the MCP server for AI assistants) is installed next to the app. Register it with
+;   claude mcp add --scope user kanbas -- "%LOCALAPPDATA%\Programs\Kanbas\kanbas-mcp.exe"
 
 #define AppName "Kanbas"
-#define AppVersion "0.3.0"
+#define AppVersion "0.4.0"
 #define AppExe "kanbas.exe"
 #define Root "..\..\.."
 
@@ -49,6 +51,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#Root}\target\dist\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Root}\target\dist\release\kanbas-mcp.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
