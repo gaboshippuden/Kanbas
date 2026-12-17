@@ -126,6 +126,13 @@ fn find_card(boards: &[Board], r: &str, board: Option<usize>) -> Result<(usize, 
     }
 }
 
+/// The card named by `card` (and optional `board`) in `args`: (card id, card title, board name).
+pub fn locate_card(boards: &[Board], args: &Value) -> Result<(String, String, String)> {
+    let (bi, ci) = card_arg(boards, args)?;
+    let card = &boards[bi].cards[ci];
+    Ok((card.id.clone(), card.title.clone(), boards[bi].name.clone()))
+}
+
 fn card_arg(boards: &[Board], args: &Value) -> Result<(usize, usize)> {
     let hint = opt(args, "board").map(|b| find_board(boards, b)).transpose()?;
     find_card(boards, req(args, "card")?, hint)

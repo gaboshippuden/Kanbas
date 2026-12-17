@@ -4174,6 +4174,7 @@ dependencies = [
  "serde_json",
  "uuid",
  "winresource",
+ "zip 2.6.1",
 ]
 
 [[package]]

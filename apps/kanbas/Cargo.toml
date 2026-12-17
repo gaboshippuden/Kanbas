@@ -39,6 +39,7 @@ jiff = "0.2"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 uuid = { version = "1.29.2", features = ["v4"] }
 base64 = { workspace = true }
+zip = { workspace = true }
 
 [build-dependencies]
 winresource = "0.1.34"

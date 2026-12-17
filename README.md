@@ -16,7 +16,10 @@ in [`docs/FIGCRAFT-README.md`](docs/FIGCRAFT-README.md).
 - Columns: add, rename, recolor (status ring), delete, drag to reorder
 - Cards: add, drag between/within columns, expand inline, open in floating windows (double-click;
   several at once), edit title, due date, tags, rich description and checklist
-- Search (Ctrl+F) and tag filter; Home with recent canvases and My tasks
+- Search (Ctrl+F) and tag filter; Home with recent canvases
+- Board colours: click the mark beside a board in the sidebar
+- **My tasks**: every card from every board as a to-do list, grouped by board (with progress) or
+  by due date; tick tasks off, clear them off the list (they stay on their boards), filter
 - Undo/redo (Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y), 100 steps; autosave to SQLite
 
 **Per-card canvas (FigCraft)**
@@ -53,11 +56,29 @@ in [`docs/FIGCRAFT-README.md`](docs/FIGCRAFT-README.md).
 `kanbas-mcp` is an MCP server (stdio) that edits the same database as the app, so an assistant can
 list, search, create, edit and move boards, columns, cards, tags and checklists, and import or
 export JSON. An open Kanbas window shows each change within a second, and **Ctrl+Z undoes it**.
-Canvases aren't edited through MCP.
+Canvases aren't edited through MCP, but `get_card_canvas` reads one: its images, layers and texts,
+and its comments with the image each is pinned on.
+
+It is a local server, so it works with any MCP client that runs on your machine (Claude Code,
+Claude Desktop, Codex CLI, Cursor, VS Code, …), each on that machine's own Kanbas data. Web-only
+assistants, which reach only remote servers, can't use it. The Windows installer puts it in
+`%LOCALAPPDATA%\Programs\Kanbas\kanbas-mcp.exe`; or build it yourself:
 
 ```bash
 cargo build --release -p kanbas            # builds kanbas and kanbas-mcp
+```
+
+Claude Code:
+
+```bash
 claude mcp add --scope user kanbas -- "C:\path\to\kanbas-mcp.exe"   # or ~/.local/bin/kanbas-mcp
+```
+
+Codex CLI (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.kanbas]
+command = 'C:\path\to\kanbas-mcp.exe'
 ```
 
 Copy `kanbas-mcp.exe` somewhere stable before registering it (the installer puts it in
@@ -66,7 +87,7 @@ Copy `kanbas-mcp.exe` somewhere stable before registering it (the installer puts
 another database. Tools: `list_boards`, `get_board`, `search_cards`, `create_board`,
 `update_board`, `delete_board`, `create_column`, `update_column`, `delete_column`, `create_card`,
 `create_cards`, `update_card`, `move_card`, `delete_card`, `update_checklist`, `create_tag`,
-`delete_tag`, `export_json`, `import_json`.
+`delete_tag`, `get_card_canvas`, `export_json`, `import_json`.
 
 **Look**: one system for the board and the editor: cool neutral greys with an indigo accent,
 dark and light (avatar menu), Inter at 400/500/600/700.
