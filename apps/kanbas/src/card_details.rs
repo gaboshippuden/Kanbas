@@ -253,10 +253,20 @@ impl Fields<'_> {
                 let edit_id = self.id(&format!("item-{}", item.id));
                 match &mut st.editing_item {
                     Some((id, buf)) if *id == item.id => {
+                        // Wraps like the text it replaces; Enter ends the edit (no new line).
+                        let enter = ui.memory(|m| m.has_focus(edit_id)) && ui.input(|i| i.key_pressed(Key::Enter));
+                        if enter {
+                            ui.memory_mut(|m| m.surrender_focus(edit_id));
+                        }
                         let r = widgets::input_pad(
                             ui,
                             pal,
-                            TextEdit::singleline(buf).id(edit_id).font(sans(12.0, Weight::Regular)).desired_width(w - 12.0),
+                            TextEdit::multiline(buf)
+                                .id(edit_id)
+                                .font(sans(12.0, Weight::Regular))
+                                .desired_width(w - 12.0)
+                                .desired_rows(1)
+                                .return_key(None),
                             pal.inset,
                             egui::vec2(6.0, 2.0),
                         );
@@ -264,9 +274,9 @@ impl Fields<'_> {
                             r.request_focus();
                         }
                         // Make the underline the focused colour (`border-[var(--line-focus)]`).
-                        if r.lost_focus() {
+                        if enter || r.lost_focus() {
                             let esc = ui.input(|i| i.key_pressed(Key::Escape));
-                            let t = buf.trim().to_owned();
+                            let t = widgets::one_line(buf);
                             if !esc {
                                 if t.is_empty() {
                                     push(edits, CardEdit::RemoveItem(item.id.clone()));
@@ -282,11 +292,17 @@ impl Fields<'_> {
                         let hid = edit_id.with("label");
                         let hovered = ui.ctx().data(|d| d.get_temp::<bool>(hid)).unwrap_or(false);
                         let color = widgets::mix(base, pal.fg, widgets::hover_t(ui, hid, hovered));
-                        let mut text = egui::RichText::new(&item.text).font(sans(12.0, Weight::Regular)).color(color);
+                        let mut text = egui::RichText::new(&item.text).font(sans(12.0, Weight::Regular)).color(color).line_height(Some(17.0));
                         if item.done {
                             text = text.strikethrough();
                         }
-                        let r = ui.add_sized([w, 18.0], egui::Label::new(text).wrap().halign(egui::Align::Min).sense(Sense::click()));
+                        // Left-aligned and wrapped within the row: long items read as a paragraph.
+                        let r = ui
+                            .allocate_ui_with_layout(egui::vec2(w, 18.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.set_width(w);
+                                ui.add(egui::Label::new(text).wrap().sense(Sense::click()))
+                            })
+                            .inner;
                         ui.ctx().data_mut(|d| d.insert_temp(hid, r.hovered()));
                         if r.clicked() {
                             st.editing_item = Some((item.id.clone(), item.text.clone()));

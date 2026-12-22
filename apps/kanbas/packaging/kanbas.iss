@@ -14,7 +14,7 @@
 ;   claude mcp add --scope user kanbas -- "%LOCALAPPDATA%\Programs\Kanbas\kanbas-mcp.exe"
 
 #define AppName "Kanbas"
-#define AppVersion "0.4.0"
+#define AppVersion "0.4.1"
 #define AppExe "kanbas.exe"
 #define Root "..\..\.."
 

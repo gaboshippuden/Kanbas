@@ -804,3 +804,9 @@ pub fn card_face_contents(ui: &mut egui::Ui, pal: &Palette, board: &Board, card:
         }
     });
 }
+
+/// Text typed or pasted into a one-paragraph field (a checklist item): its lines joined with
+/// spaces, trimmed.
+pub fn one_line(s: &str) -> String {
+    s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
+}

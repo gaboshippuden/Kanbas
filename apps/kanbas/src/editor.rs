@@ -327,24 +327,44 @@ fn checklist_ui(ui: &mut egui::Ui, pal: &Palette, draft: &mut CardDraft) {
 
     let mut remove = None;
     for (i, item) in draft.card.checklist.iter_mut().enumerate() {
-        let row = ui.horizontal(|ui| {
+        let row = ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if widgets::checklist_box(ui, pal, item.done).clicked() {
+            let cb = ui.vertical(|ui| {
+                ui.add_space(1.0);
+                widgets::checklist_box(ui, pal, item.done)
+            });
+            if cb.inner.clicked() {
                 item.done = !item.done;
             }
             let color = if item.done { pal.fg_mono } else { pal.fg_secondary };
+            let id = Id::unique(("draft-item", &item.id));
+            // Wraps onto as many lines as it needs, left-aligned; Enter ends the edit.
+            let focused = ui.memory(|m| m.has_focus(id));
+            if focused && ui.input(|i| i.key_pressed(Key::Enter)) {
+                ui.memory_mut(|m| m.surrender_focus(id));
+            }
+            let strike = item.done && !focused;
+            let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+                let mut job = egui::text::LayoutJob::simple(text.as_str().to_owned(), sans(13.0, Weight::Regular), color, wrap);
+                for s in &mut job.sections {
+                    s.format.line_height = Some(18.0);
+                    if strike {
+                        s.format.strikethrough = Stroke::new(1.0, color);
+                    }
+                }
+                ui.fonts_mut(|f| f.layout_job(job))
+            };
             let r = ui.add(
-                TextEdit::singleline(&mut item.text)
-                    .font(sans(13.0, Weight::Regular))
-                    .text_color(color)
+                TextEdit::multiline(&mut item.text)
+                    .id(id)
+                    .layouter(&mut layouter)
                     .frame(Frame::NONE)
+                    .desired_rows(1)
+                    .return_key(None)
                     .desired_width(ui.available_width() - 24.0),
             );
-            if item.done && !r.has_focus() {
-                // `line-through` for finished items.
-                let g = r.rect;
-                let w = ui.painter().layout_no_wrap(item.text.clone(), sans(13.0, Weight::Regular), color).size().x;
-                ui.painter().hline(g.left()..=g.left() + w.min(g.width()), g.center().y, Stroke::new(1.0, color));
+            if r.lost_focus() {
+                item.text = widgets::one_line(&item.text);
             }
             r
         });
